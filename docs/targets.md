@@ -42,7 +42,7 @@ relative rankings, not detection predictions.
     abundances. They found 11; 4 are chemically inconsistent with the thick
     disc. EPIC 211407755 and TIC 239541449 are the most plausible and still
     unvalidated.
-  - Earlier: BD+20 2457 (retrograde halo host; Ramos et al. 2021 / ApJL),
+  - Earlier: BD+20 2457 (retrograde halo host; ApJL 2021, arXiv:2104.08306),
     and HIP 13044 b (claimed Helmi-stream planet, later refuted).
 - Data, all public: TESS (SPOC/QLP light curves via MAST), Gaia DR3 and DR4
   (DR4 expected ~Dec 2026 *(verify)*, with epoch photometry plus epoch
