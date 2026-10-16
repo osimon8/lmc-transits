@@ -1,0 +1,200 @@
+"""Per-star search + vetting, and the parallel driver that writes the candidate table."""
+
+from __future__ import annotations
+
+import multiprocessing as mp
+import os
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from .. import config
+from .bls import SearchConfig, band_factor_array, multiband_bls
+from .io import iter_objects, load_magnitudes
+from .preprocess import PrepConfig, prepare_frame
+from .vetting import VetConfig, vet
+
+
+@dataclass
+class PipelineConfig:
+    prep: PrepConfig = field(default_factory=PrepConfig)
+    search: SearchConfig = field(default_factory=SearchConfig)
+    vet: VetConfig = field(default_factory=VetConfig)
+    min_points: int = 50
+
+
+def _empty_row(object_id, n_raw, n_used, reason):
+    row = {c: np.nan for c in FLOAT_COLUMNS}
+    row.update(object_id=int(object_id), n_points=int(n_raw), n_used=int(n_used), n_bands=0,
+               n_in=0, n_events=0, n_events_dip=0, n_bands_in=0, chrom_dof=0, alias_1d=False,
+               top_periods=[], top_dchi2=[], flags=reason, disposition="noise")
+    return row
+
+
+FLOAT_COLUMNS = (
+    ["baseline", "period", "t0", "duration", "depth", "depth_err", "dchi2", "snr", "dchi2_free",
+     "sde", "power_median", "power_std", "max_event_frac", "depth_odd", "depth_even",
+     "odd_even_sigma", "sec_depth", "sec_snr", "sec_scan_snr", "sec_scan_phase", "chrom_chi2",
+     "chrom_p", "ellip_amp", "ellip_snr", "ellip2_amp", "ellip2_snr", "sin_p_amp", "sin_p_snr", "half_period_ratio",
+     "double_period_ratio", "rho_star_implied", "mag_ref", "rstar_ms", "mstar_ms",
+     "duration_ratio", "rp_rjup", "rp_rjup_min", "depth_min", "runtime_s"]
+    + [f"depth_{b}" for b in config.BANDS] + [f"depth_err_{b}" for b in config.BANDS]
+    + [f"err_scale_{b}" for b in config.BANDS]
+)
+INT_COLUMNS = ["object_id", "n_points", "n_used", "n_bands", "n_in", "n_events", "n_events_dip",
+               "n_bands_in", "chrom_dof"]
+
+
+def process_star(df, mag_r=np.nan, cfg: PipelineConfig | None = None, return_details=False):
+    """Search and vet one star's light curve (DataFrame, schema layout). Returns a dict row."""
+    cfg = cfg or PipelineConfig()
+    t_start = time.perf_counter()
+    lc = prepare_frame(df, cfg.prep)
+    if lc.n < cfg.min_points or lc.baseline < 2 * cfg.search.pmax:
+        row = _empty_row(lc.object_id, lc.n_raw, lc.n, "too_few_points")
+        return (row, lc, None) if return_details else row
+
+    res = multiband_bls(lc, cfg.search)
+    k = band_factor_array(lc.bands, cfg.search.band_factors)
+    if not res.peaks:
+        row = _empty_row(lc.object_id, lc.n_raw, lc.n, "no_peak")
+        row["runtime_s"] = time.perf_counter() - t_start
+        return (row, lc, res) if return_details else row
+
+    best = res.peaks[0]
+    m = vet(lc, k, best.period, best.t0, best.duration, mag_r, cfg.vet)
+    row = {
+        "object_id": lc.object_id, "n_points": lc.n_raw, "n_used": lc.n, "n_bands": len(lc.bands),
+        "baseline": lc.baseline, "period": best.period, "t0": best.t0 + lc.t_ref,
+        "duration": best.duration, "sde": res.sde, "power_median": res.power_median,
+        "power_std": res.power_std,
+        "top_periods": [float(p.period) for p in res.peaks],
+        "top_dchi2": [float(p.dchi2) for p in res.peaks],
+    }
+    depth_b, err_b = m.pop("depth_b"), m.pop("depth_err_b")
+    row.update(m)
+    for b in config.BANDS:
+        if b in lc.bands:
+            i = lc.bands.index(b)
+            row[f"depth_{b}"], row[f"depth_err_{b}"] = float(depth_b[i]), float(err_b[i])
+            row[f"err_scale_{b}"] = lc.err_scale[b]
+        else:
+            row[f"depth_{b}"] = row[f"depth_err_{b}"] = row[f"err_scale_{b}"] = np.nan
+    row["runtime_s"] = time.perf_counter() - t_start
+    return (row, lc, res) if return_details else row
+
+
+def rows_to_table(rows):
+    df = pd.DataFrame(rows)
+    for c in FLOAT_COLUMNS:
+        if c not in df:
+            df[c] = np.nan
+        df[c] = df[c].astype("float64")
+    for c in INT_COLUMNS:
+        df[c] = df[c].astype("int64")
+    df["alias_1d"] = df["alias_1d"].astype(bool)
+    df["flags"] = df["flags"].astype(str)
+    df["disposition"] = df["disposition"].astype(str)
+    cols = INT_COLUMNS[:4] + ["disposition", "flags"] + FLOAT_COLUMNS + INT_COLUMNS[4:] + [
+        "alias_1d", "top_periods", "top_dchi2"]
+    df = df[cols]
+    schema = pa.schema([(c, pa.int64()) for c in INT_COLUMNS[:4]]
+                       + [("disposition", pa.string()), ("flags", pa.string())]
+                       + [(c, pa.float64()) for c in FLOAT_COLUMNS]
+                       + [(c, pa.int64()) for c in INT_COLUMNS[4:]]
+                       + [("alias_1d", pa.bool_()), ("top_periods", pa.list_(pa.float64())),
+                          ("top_dchi2", pa.list_(pa.float64()))])
+    return pa.Table.from_pandas(df, schema=schema, preserve_index=False)
+
+
+# ---------------------------------------------------------------- parallel driver
+
+_WORKER_CFG = None
+
+
+def _init_worker(cfg):
+    global _WORKER_CFG
+    os.environ.setdefault("NUMBA_NUM_THREADS", "1")
+    _WORKER_CFG = cfg
+
+
+def _work(task):
+    out = []
+    for df, mag in task:
+        try:
+            out.append(process_star(df, mag, _WORKER_CFG))
+        except Exception as exc:  # keep the run going; record the failure
+            row = _empty_row(int(df["object_id"].iloc[0]), len(df), 0, f"error:{type(exc).__name__}")
+            out.append(row)
+    return out
+
+
+def _tasks(lc_path, mags, limit, per_task):
+    task = []
+    for g in iter_objects(lc_path, limit=limit):
+        oid = int(g["object_id"].iloc[0])
+        task.append((g.reset_index(drop=True), mags.get(oid, np.nan)))
+        if len(task) >= per_task:
+            yield task
+            task = []
+    if task:
+        yield task
+
+
+def run_search(dataset, out, workers=None, limit=None, cfg: PipelineConfig | None = None,
+               per_task=16, write_every=2000, progress=True):
+    """Search every star in ``dataset/lightcurves.parquet`` and write a parquet candidate table."""
+    cfg = cfg or PipelineConfig()
+    dataset, out = Path(dataset), Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    mags = load_magnitudes(dataset / "objects.parquet")
+    workers = workers or os.cpu_count()
+    writer, buf, n_done = None, [], 0
+    t0 = time.time()
+    tasks = _tasks(dataset / "lightcurves.parquet", mags, limit, per_task)
+
+    def flush():
+        nonlocal writer, buf
+        if not buf:
+            return
+        tab = rows_to_table(buf)
+        if writer is None:
+            writer = pq.ParquetWriter(out, tab.schema)
+        writer.write_table(tab)
+        buf = []
+
+    ctx = mp.get_context("spawn")
+    if workers == 1:
+        _init_worker(cfg)
+        results = map(_work, tasks)
+        pool = None
+    else:
+        pool = ctx.Pool(workers, initializer=_init_worker, initargs=(cfg,))
+        results = pool.imap(_work, tasks)
+    try:
+        for rows in results:
+            buf.extend(rows)
+            n_done += len(rows)
+            if len(buf) >= write_every:
+                flush()
+                if progress:
+                    el = time.time() - t0
+                    print(f"{n_done} stars, {el:.0f} s, {el / n_done:.3f} s/star", flush=True)
+        flush()
+    finally:
+        if pool is not None:
+            pool.close()
+            pool.join()
+        if writer is not None:
+            writer.close()
+    elapsed = time.time() - t0
+    meta = {"n_stars": n_done, "elapsed_s": elapsed, "workers": workers,
+            "config": repr(asdict(cfg))}
+    if progress:
+        print(f"done: {n_done} stars in {elapsed:.1f} s ({elapsed / max(n_done, 1):.3f} s/star wall)")
+    return meta

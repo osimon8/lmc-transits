@@ -3,10 +3,12 @@ name = "lmc-transits"
 version = "0.1.0"
 description = "Search for transiting exoplanet candidates in the Large Magellanic Cloud"
 requires-python = ">=3.12"
-dependencies = ["numpy", "scipy", "astropy", "pandas", "pyarrow", "matplotlib"]
+dependencies = ["numpy", "scipy", "astropy", "pandas", "pyarrow", "matplotlib", "numba"]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+# batman (+ setuptools, which it needs for distutils on Python 3.12) is only
+# used to cross-check the simulator's transit model in tests.
+dev = ["pytest", "batman-package", "setuptools"]
 
 [build-system]
 requires = ["setuptools>=68"]

@@ -21,6 +21,9 @@ Truth (simulations only, one row per star; never read by detection code):
     object_id, kind ("none" | "planet" | "eb" | "blend_eb" | ...),
     period, t0, depth, duration, plus kind-specific parameters.
 
+Light-curve files should be sorted by (object_id, mjd); readers stream them
+in that order and fall back to a slower path otherwise.
+
 Datasets are stored as parquet files under DATA_DIR/<dataset>/:
     lightcurves.parquet, objects.parquet, truth.parquet (optional)
 """
