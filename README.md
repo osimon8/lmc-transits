@@ -14,6 +14,7 @@ positives.
 - `src/lmc_transits/config.py`: paths and constants
 - `docs/data-sources.md`: catalogue of candidate datasets (Rubin, MACHO, OGLE, NSC, Gaia, ...)
 - `docs/rsp-application.md`: how to apply for Rubin data rights as a US amateur
+- `docs/targets.md`: other targets (Sagittarius dwarf, ω Cen, accreted halo stars) and missions (Roman, PLATO, Gaia DR4)
 
 Bulk data lives outside the repo in `$LMC_TRANSITS_DATA`
 (default `/home/owen/fast/astro-scratch/lmc-transits`).
