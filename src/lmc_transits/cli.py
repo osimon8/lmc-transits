@@ -63,9 +63,11 @@ def cmd_sim_submit(args):
     import pyarrow.parquet as pq
 
     from . import config
-    ids = pq.read_table(config.DATA_DIR / args.dataset / "objects.parquet", columns=["object_id"]) \
-        .column(0).to_numpy()
-    ids.sort()
+    import numpy as np
+    ids = np.sort(pq.read_table(config.DATA_DIR / args.dataset / "objects.parquet", columns=["object_id"])
+                  .column(0).to_numpy())
+    if args.limit:
+        ids = ids[:args.limit]
     payloads = [{"dataset": args.dataset, "lo": int(ids[i]), "hi": int(ids[min(i + args.batch, len(ids)) - 1])}
                 for i in range(0, len(ids), args.batch)]
     cfg = {"backend": args.backend}
@@ -175,6 +177,7 @@ def main(argv=None):
     x.add_argument("--job")
     x.add_argument("--batch", type=int, default=100)
     x.add_argument("--backend", choices=["auto", "cpu", "gpu"], default="auto")
+    x.add_argument("--limit", type=int, help="only the first N objects")
     x.set_defaults(fn=cmd_sim_submit)
 
     h = sub.add_parser("halo", help="Track A: halo stars x TESS")
