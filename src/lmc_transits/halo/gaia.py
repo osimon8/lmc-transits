@@ -206,9 +206,13 @@ def build_targets(refresh=False, log=print):
         return pd.read_parquet(out)
     g = query_gaia(refresh, log)
     ids = query_dr2_ids(refresh, log)[["dr3_source_id", "dr2_source_id"]]
+    # Nullable Int64: a plain left merge would turn the 64-bit ids into float64 (53-bit
+    # mantissa) and silently round them to ids of stars that don't exist.
+    ids["dr2_source_id"] = ids["dr2_source_id"].astype("Int64")
     log(f"computing orbits for {len(g)} stars…")
     k = classify(kinematics(g))
     k = k.merge(ids, left_on="source_id", right_on="dr3_source_id", how="left").drop(columns="dr3_source_id")
+    assert str(k["dr2_source_id"].dtype) == "Int64"
     halo = k[k["halo"]].reset_index(drop=True)
     halo.to_parquet(out)
     counts = halo["population"].value_counts().to_dict()

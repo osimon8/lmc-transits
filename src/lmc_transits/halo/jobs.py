@@ -24,8 +24,10 @@ def job_results(job_id):
     return pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
 
 
-def submit_inventory(coord, job_id="halo-inventory-v1", batch=200, log=print):
+def submit_inventory(coord, job_id="halo-inventory-v2", batch=200, log=print):
     targets = build_targets(log=log)
+    if not pd.api.types.is_integer_dtype(targets["dr2_source_id"]):
+        raise ValueError("targets.parquet has float DR2 ids (precision lost); rebuild with `lmc halo targets --refresh`")
     t = targets[targets["dwarf_or_subgiant"] & targets["dr2_source_id"].notna()].sort_values("source_id")
     stars = [{"source_id": int(a), "dr2_source_id": int(b)} for a, b in zip(t["source_id"], t["dr2_source_id"])]
     payloads = [{"stars": stars[i:i + batch]} for i in range(0, len(stars), batch)]
@@ -45,7 +47,7 @@ def search_targets(inventory_job):
     return m
 
 
-def submit_search(coord, inventory_job="halo-inventory-v1", job_id="halo-search-v1", search_config=None,
+def submit_search(coord, inventory_job="halo-inventory-v2", job_id="halo-search-v1", search_config=None,
                   prefers_gpu=True, log=print):
     m = search_targets(inventory_job)
     if m.empty:
