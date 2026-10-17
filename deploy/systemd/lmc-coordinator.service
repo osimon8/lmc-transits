@@ -1,0 +1,17 @@
+# systemd *user* unit for the coordinator on orion.
+#   cp deploy/systemd/lmc-*.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now lmc-coordinator lmc-worker
+# Keep user services running without an open login session (one-time, needs sudo):
+#   sudo loginctl enable-linger owen
+[Unit]
+Description=lmc-transits coordinator (task queue + dashboard on :8770)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/dev/lmc-transits
+ExecStart=%h/dev/lmc-transits/.venv/bin/lmc coordinator serve --port 8770
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

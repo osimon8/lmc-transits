@@ -32,6 +32,14 @@ class VetConfig:
     rp_max_rjup: float = 2.2
     depth_max_nomag: float = 0.04
     alias_tol_freq: float = 0.004    # c/d, for the 1-day alias flag
+    # Minimum *size* (fraction of the transit depth) for an EB test to fire, on top of its
+    # significance threshold. 0 = significance only (right for noisy Rubin data); TESS uses
+    # ~0.1: at SNR in the hundreds, percent-level model mismatch is "significant", and real
+    # planets can show small secondaries / ellipsoidal signals (e.g. WASP-18 b).
+    odd_even_frac_min: float = 0.0
+    secondary_frac_min: float = 0.0
+    chromatic_frac_min: float = 0.0
+    ellipsoidal_frac_min: float = 0.0
 
 
 def phase(t, period, t0):
@@ -72,12 +80,17 @@ def box_fit(lc, k, in_mask, use=None):
 
 
 def _scan_secondary(lc, k, period, t0, duration, primary):
-    """Max dip SNR over trial secondary phases outside the primary."""
+    """Best dip over trial secondary phases outside the primary.
+
+    Returns (snr, phase, depth, max_event_frac); the last is the share of the dip carried by
+    its strongest single orbit, so one-off instrumental glitches can be told apart from a
+    repeating secondary eclipse.
+    """
     step = duration / (2 * period)
     centres = np.arange(0.0, 1.0, step)
     centres = centres[(centres > duration / period) & (centres < 1 - duration / period)]
     if len(centres) == 0:
-        return np.nan, np.nan
+        return np.nan, np.nan, np.nan, np.nan
     use = ~primary
     ph = phase(lc.t[use], period, t0) % 1.0
     w, y, band = lc.w[use], lc.y[use], lc.band[use]
@@ -99,8 +112,14 @@ def _scan_secondary(lc, k, period, t0, duration, primary):
     snr = np.where(ok, -num / np.sqrt(np.where(den > 0, den, 1)), -np.inf)
     i = int(np.argmax(snr))
     if not np.isfinite(snr[i]):
-        return np.nan, np.nan
-    return float(snr[i]), float(centres[i])
+        return np.nan, np.nan, np.nan, np.nan
+    inside = M[i] > 0
+    epoch = np.floor((lc.t[use][inside] - t0) / period - centres[i] + 0.5).astype(np.int64)
+    contrib = (k[band] * w * yc)[inside]
+    _, inv = np.unique(epoch, return_inverse=True)
+    S_e = np.bincount(inv, weights=contrib)
+    frac = float(S_e.min() / S_e.sum()) if S_e.sum() < 0 else 1.0
+    return float(snr[i]), float(centres[i]), float(-num[i] / den[i]), frac
 
 
 def _harmonic_fit(lc, period, t0, use):
@@ -122,8 +141,12 @@ def _harmonic_fit(lc, period, t0, use):
     return coef[-4:], np.sqrt(np.diag(cov))[-4:]
 
 
-def vet(lc, k, period, t0, duration, mag_r=np.nan, cfg: VetConfig | None = None):
-    """Compute vetting metrics and flags for a detection. t0 is relative to lc.t_ref."""
+def vet(lc, k, period, t0, duration, mag_r=np.nan, cfg: VetConfig | None = None, rstar=None, mstar=None):
+    """Compute vetting metrics and flags for a detection. t0 is relative to lc.t_ref.
+
+    rstar/mstar (solar units) override the main-sequence estimate from mag_r, e.g. with
+    catalogue values for nearby stars.
+    """
     cfg = cfg or VetConfig()
     out = {}
     ph = phase(lc.t, period, t0)
@@ -166,7 +189,8 @@ def vet(lc, k, period, t0, duration, mag_r=np.nan, cfg: VetConfig | None = None)
     fs = box_fit(lc, k, sec_in & ~intr, use=~intr)
     out["sec_depth"] = fs["depth"]
     out["sec_snr"] = float(fs["depth"] / fs["err"]) if np.isfinite(fs["depth"]) else np.nan
-    out["sec_scan_snr"], out["sec_scan_phase"] = _scan_secondary(lc, k, period, t0, duration, intr)
+    (out["sec_scan_snr"], out["sec_scan_phase"], out["sec_scan_depth"],
+     out["sec_scan_event_frac"]) = _scan_secondary(lc, k, period, t0, duration, intr)
 
     # Chromaticity: per-band depths vs the k_b-scaled shared depth.
     d_b, e_b = main["depth_b"], main["err_b"]
@@ -175,8 +199,14 @@ def vet(lc, k, period, t0, duration, mag_r=np.nan, cfg: VetConfig | None = None)
         chi2 = float(np.sum(((d_b[has] - k[has] * main["depth"]) / e_b[has]) ** 2))
         out["chrom_chi2"], out["chrom_dof"] = chi2, int(has.sum() - 1)
         out["chrom_p"] = float(stats.chi2.sf(chi2, has.sum() - 1))
+        # Size of the band-to-band depth differences, as a fraction of the depth
+        # (inverse-variance weighted RMS), so very high-SNR signals aren't flagged for
+        # percent-level differences that a box model can't fit anyway.
+        ref = k[has] * main["depth"]
+        wts = 1.0 / e_b[has] ** 2
+        out["chrom_frac"] = float(np.sqrt(np.sum(wts * ((d_b[has] - ref) / ref) ** 2) / np.sum(wts)))
     else:
-        out["chrom_chi2"], out["chrom_dof"], out["chrom_p"] = np.nan, 0, np.nan
+        out["chrom_chi2"], out["chrom_dof"], out["chrom_p"], out["chrom_frac"] = np.nan, 0, np.nan, np.nan
 
     # Ellipsoidal (cos 4 pi phi, minima at conjunctions) and P-periodic sinusoid.
     oot = ~intr & ~sec_in
@@ -207,7 +237,8 @@ def vet(lc, k, period, t0, duration, mag_r=np.nan, cfg: VetConfig | None = None)
 
     # Stellar plausibility.
     out["rho_star_implied"] = float(stellar.implied_density(period, duration))
-    rstar, mstar = stellar.ms_star_from_mag(mag_r)
+    if rstar is None or mstar is None or not (np.isfinite(rstar) and np.isfinite(mstar)):
+        rstar, mstar = stellar.ms_star_from_mag(mag_r)
     rstar, mstar = float(rstar), float(mstar)
     out["mag_ref"], out["rstar_ms"], out["mstar_ms"] = float(mag_r), rstar, mstar
     dep = main["depth"] if np.isfinite(main["depth"]) else np.nan
@@ -235,17 +266,23 @@ def disposition(m, cfg: VetConfig):
     if m["max_event_frac"] > cfg.max_event_frac:
         flags.append("single_event_dominated")
     eb = []
-    if m["odd_even_sigma"] > cfg.odd_even_sigma_max:
+    depth = abs(m["depth"]) if np.isfinite(m["depth"]) and m["depth"] != 0 else np.inf
+
+    def big(x, frac):
+        return frac <= 0 or (np.isfinite(x) and abs(x) / depth > frac)
+
+    if m["odd_even_sigma"] > cfg.odd_even_sigma_max and big(m["depth_odd"] - m["depth_even"], cfg.odd_even_frac_min):
         eb.append("odd_even")
-    if m["sec_snr"] > cfg.secondary_snr_max:
+    if m["sec_snr"] > cfg.secondary_snr_max and big(m["sec_depth"], cfg.secondary_frac_min):
         eb.append("secondary")
-    if m["sec_scan_snr"] > cfg.secondary_scan_snr_max:
+    if (m["sec_scan_snr"] > cfg.secondary_scan_snr_max and big(m.get("sec_scan_depth", np.nan), cfg.secondary_frac_min)
+            and not m.get("sec_scan_event_frac", 0) > cfg.max_event_frac):
         eb.append("secondary_eccentric")
-    if m["chrom_p"] < cfg.chromatic_p_min:
+    if m["chrom_p"] < cfg.chromatic_p_min and (cfg.chromatic_frac_min <= 0 or m.get("chrom_frac", 0) > cfg.chromatic_frac_min):
         eb.append("chromatic")
-    if m["ellip_snr"] > cfg.ellipsoidal_snr_max:
+    if m["ellip_snr"] > cfg.ellipsoidal_snr_max and big(m["ellip_amp"], cfg.ellipsoidal_frac_min):
         eb.append("ellipsoidal")
-    if m["ellip2_snr"] > cfg.ellipsoidal_snr_max:
+    if m["ellip2_snr"] > cfg.ellipsoidal_snr_max and big(m["ellip2_amp"], cfg.ellipsoidal_frac_min):
         eb.append("ellipsoidal_2p")
     if m["duration_ratio"] > cfg.duration_ratio_max:
         eb.append("too_long")

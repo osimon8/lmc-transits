@@ -3,9 +3,16 @@ name = "lmc-transits"
 version = "0.1.0"
 description = "Search for transiting exoplanet candidates in the Large Magellanic Cloud"
 requires-python = ">=3.12"
-dependencies = ["numpy", "scipy", "astropy", "pandas", "pyarrow", "matplotlib", "numba"]
+# Core = everything a worker needs. The coordinator adds [server]; GPU workers add [gpu].
+dependencies = ["numpy", "scipy", "astropy", "pandas", "pyarrow", "matplotlib", "numba",
+                "httpx", "psutil", "astroquery", "wotan"]
+
+[project.scripts]
+lmc = "lmc_transits.cli:main"
 
 [project.optional-dependencies]
+server = ["fastapi", "uvicorn[standard]", "python-multipart", "galpy", "boto3"]
+gpu = ["cupy-cuda12x"]
 # batman (+ setuptools, which it needs for distutils on Python 3.12) is only
 # used to cross-check the simulator's transit model in tests.
 dev = ["pytest", "batman-package", "setuptools"]
@@ -19,3 +26,6 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+"lmc_transits.cluster" = ["static/*"]

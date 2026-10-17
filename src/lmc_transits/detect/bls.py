@@ -46,6 +46,7 @@ class SearchConfig:
     n_peaks: int = 5
     band_factors: dict = field(default_factory=lambda: dict(DEFAULT_BAND_FACTORS))
     min_baseline: float | None = None  # override baseline used for the grid
+    backend: str = "cpu"          # "cpu" (numba) or "gpu" (CuPy; falls back to cpu if unusable)
 
 
 @njit(cache=True, fastmath=True)
@@ -198,6 +199,11 @@ def refine_peak(lc, k, Wb, f0, t0, dur, df, binw, min_in, rounds=2):
     return f0, t0, dur, st, dep
 
 
+def _gpu_ok(freqs, binw, mbins):
+    from . import gpu
+    return gpu.available() and gpu.fits_in_shared(gpu.max_bins(freqs, binw, int(np.max(mbins))), int(np.max(mbins)))
+
+
 def multiband_bls(lc, cfg: SearchConfig | None = None):
     """Run the multi-band BLS on a PreparedLC. Returns a BLSResult."""
     cfg = cfg or SearchConfig()
@@ -218,7 +224,11 @@ def multiband_bls(lc, cfg: SearchConfig | None = None):
     best_s = np.zeros(nf, np.int64)
     best_m = np.zeros(nf, np.int64)
     best_nb = np.zeros(nf, np.int64)
-    _search_kernel(lc.t, a, b, freqs, binw, mbins, cfg.min_in_transit, power, best_s, best_m, best_nb)
+    if cfg.backend == "gpu" and _gpu_ok(freqs, binw, mbins):
+        from .gpu import search_kernel_gpu
+        power, best_s, best_m, best_nb = search_kernel_gpu(lc.t, a, b, freqs, binw, mbins, cfg.min_in_transit)
+    else:
+        _search_kernel(lc.t, a, b, freqs, binw, mbins, cfg.min_in_transit, power, best_s, best_m, best_nb)
 
     # Top peaks, excluding the main lobe (|df| < 2 q_max / B) of each accepted peak.
     q_max = reference_duration(1.0 / freqs) * factors[-1] * freqs

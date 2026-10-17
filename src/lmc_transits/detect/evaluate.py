@@ -178,7 +178,7 @@ def plot_all(df, rates, fp, outdir, snr_min):
         xc = np.sqrt(r["lo"] * r["hi"]) if v in ("depth", "period", "snr_expected") else 0.5 * (r["lo"] + r["hi"])
         ax.plot(xc, r["frac_triggered"], "-o", color=SERIES[1], lw=2, ms=4,
                 label=f"SNR ≥ {snr_min:g}, correct period")
-        ax.errorbar(xc, r["frac"], yerr=[r["frac"] - r["frac_lo"], r["frac_hi"] - r["frac"]],
+        ax.errorbar(xc, r["frac"], yerr=[np.clip(r["frac"] - r["frac_lo"], 0, None), np.clip(r["frac_hi"] - r["frac"], 0, None)],
                     fmt="-o", color=SERIES[0], lw=2, ms=4, capsize=0, label="candidate, correct period")
         if v in ("depth", "period", "snr_expected"):
             ax.set_xscale("log")

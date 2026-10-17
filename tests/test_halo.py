@@ -1,0 +1,75 @@
+"""Track A pieces: TESS-style search, gap trimming, halo classification, GPU kernel parity."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from lmc_transits.halo.gaia import classify
+from lmc_transits.halo.search import TessSearchConfig, after_gaps, bin_lightcurve, inject_box, search
+
+
+def _sectors(rng, n_sectors=3, sigma=1e-3, cadence_min=10.0):
+    out = []
+    for k in range(n_sectors):
+        t0 = 1500.0 + 60.0 * k
+        t = np.arange(t0, t0 + 26.0, cadence_min / 1440.0)
+        t = t[(t < t0 + 12.5) | (t > t0 + 13.5)]           # mid-sector downlink gap
+        f = 1.0 + rng.normal(0, sigma, len(t)) + 2e-3 * np.sin(2 * np.pi * t / 5.0)   # slow variability
+        out.append((10 + k, t, f, np.full(len(t), sigma), cadence_min * 60))
+    return out
+
+
+def test_tess_search_recovers_injected_transit():
+    rng = np.random.default_rng(1)
+    secs = inject_box(_sectors(rng), period=3.217, t0=1501.3, depth=2e-3, duration=0.11)
+    row, lc, res = search(123, secs, {"rad": 0.9, "mass": 0.85}, TessSearchConfig(snr_min=9))
+    assert abs(row["period"] - 3.217) / 3.217 < 1e-3
+    assert row["disposition"] == "candidate", row["flags"]
+    assert row["depth"] == pytest.approx(2e-3, rel=0.25)
+
+
+def test_tess_search_quiet_star_is_noise():
+    rng = np.random.default_rng(2)
+    row, _, _ = search(124, _sectors(rng), {"rad": 0.9, "mass": 0.85}, TessSearchConfig(snr_min=9))
+    assert row["disposition"] == "noise"
+
+
+def test_after_gaps_masks_ramps():
+    t = np.r_[np.arange(0, 5, 0.01), np.arange(6, 10, 0.01)]
+    m = after_gaps(t, 0.25)
+    assert m[t < 0.25].all() and m[(t >= 6) & (t < 6.25)].all()
+    assert not m[(t > 0.3) & (t < 5)].any()
+
+
+def test_bin_lightcurve_weighted_mean():
+    t = np.arange(0, 1, 2 / 1440)
+    f = np.ones_like(t)
+    tb, fb, eb = bin_lightcurve(t, f, np.full_like(t, 1e-3), 10)
+    assert len(tb) == pytest.approx(len(t) / 5, abs=2)
+    assert np.allclose(fb, 1) and np.allclose(eb, 1e-3 / np.sqrt(5), rtol=0.01)
+
+
+def test_classify_halo_and_chemistry():
+    df = pd.DataFrame({
+        "v_toomre": [100, 300, 300, 300], "ecc": [0.2, 0.9, 0.3, 0.3], "lz": [1800, 100, 900, 900],
+        "mh_gspspec": [np.nan, np.nan, -1.0, -1.0], "alphafe_gspspec": [np.nan, np.nan, 0.05, 0.35],
+        "flags_gspspec": ["", "", "0000000000000", "0000000000000"],
+        "phot_g_mean_mag": [10, 11, 12, 12], "parallax": [5, 2, 1, 1]})
+    out = classify(df)
+    assert list(out["population"]) == ["disc", "accreted", "accreted", "in_situ"]
+    assert list(out["chem"]) == ["", "", "low_alpha", "high_alpha"]
+
+
+def test_gpu_kernel_matches_cpu():
+    from lmc_transits.detect import gpu
+    if not gpu.available():
+        pytest.skip("no CUDA GPU")
+    from lmc_transits.detect import SearchConfig, multiband_bls, prepare_frame, synthetic
+    rng = np.random.default_rng(3)
+    df, _ = synthetic.make_lightcurve(rng, object_id=1, mag_r=20.0, kind="planet", depth=0.02)
+    lc = prepare_frame(df)
+    a = multiband_bls(lc, SearchConfig(backend="cpu"))
+    b = multiband_bls(lc, SearchConfig(backend="gpu"))
+    assert [round(p.period, 6) for p in a.peaks] == [round(p.period, 6) for p in b.peaks]
+    rel = np.abs(a.power - b.power) / np.maximum(a.power, 1e-9)
+    assert np.median(rel) < 1e-3

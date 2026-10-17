@@ -1,0 +1,212 @@
+"""Transit search on TESS light curves of one star, reusing the detect/ machinery.
+
+Differences from the Rubin search:
+- Each sector is detrended with a robust sliding biweight (wotan), which removes stellar
+  variability and residual systematics slower than ~3x the longest transit we look for.
+- Data are binned to ``bin_minutes`` (2-min cadence carries no extra transit information
+  for planets with hour-long transits, and binning makes the search ~5x cheaper).
+- Each sector is treated as a separate "band": it gets its own free offset, and the
+  "chromatic" vetting test becomes a sector-to-sector depth consistency test (a depth
+  that differs between sectors points to contamination that changes with the aperture).
+- Stellar radius and mass come from the TIC, not from an LMC magnitude relation.
+"""
+
+from __future__ import annotations
+
+import io
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+
+from ..detect.bls import SearchConfig
+from ..detect.pipeline import PipelineConfig, process_star
+from ..detect.preprocess import PrepConfig
+from ..detect.vetting import VetConfig, phase
+
+BTJD_TO_MJD = 2457000.0 - 2400000.5
+
+
+@dataclass
+class TessSearchConfig:
+    window_days: float = 0.75       # biweight window; keeps transits up to ~6 h intact
+    trim_after_gap_days: float = 0.25   # drop scattered-light/thermal ramps after data gaps
+    bin_minutes: float = 10.0
+    pmin: float = 0.5
+    pmax: float = 20.0
+    min_points_per_sector: int = 100
+    backend: str = "cpu"
+    snr_min: float = 9.0            # higher than Rubin's 8: TESS has more red noise
+    plot_snr_min: float = 9.0       # make diagnostic plots for anything above this
+    vet: dict = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, d):
+        return cls(**{k: v for k, v in (d or {}).items() if k in cls.__dataclass_fields__})
+
+
+def detrend(t, f, window_days):
+    from wotan import flatten
+    flat = flatten(t, f, method="biweight", window_length=window_days, edge_cutoff=0.0,
+                   break_tolerance=0.5)
+    ok = np.isfinite(flat)
+    return ok, flat
+
+
+def after_gaps(t, trim_days, gap_days=0.5):
+    """Mask points within ``trim_days`` after the start of the data or any gap > gap_days."""
+    starts = np.r_[t[0], t[1:][np.diff(t) > gap_days]]
+    idx = np.searchsorted(starts, t, side="right") - 1
+    return t - starts[idx] < trim_days
+
+
+def bin_lightcurve(t, f, e, minutes):
+    """Inverse-variance weighted bins of fixed width."""
+    w = 1.0 / e**2
+    width = minutes / 1440.0
+    idx = np.floor((t - t.min()) / width).astype(np.int64)
+    uniq, inv, cnt = np.unique(idx, return_inverse=True, return_counts=True)
+    sw = np.bincount(inv, weights=w)
+    tb = np.bincount(inv, weights=w * t) / sw
+    fb = np.bincount(inv, weights=w * f) / sw
+    eb = 1.0 / np.sqrt(sw)
+    keep = cnt >= max(1, int(0.5 * np.median(cnt)))
+    return tb[keep], fb[keep], eb[keep]
+
+
+def build_frame(tic, sectors, cfg: TessSearchConfig):
+    """Long-format light curve (schema layout) from [(sector, t, f, e, exptime), ...]."""
+    parts = []
+    for sector, t, f, e, exptime in sectors:
+        if len(t) < cfg.min_points_per_sector:
+            continue
+        o = np.argsort(t)
+        t, f, e = t[o], f[o], e[o]
+        keep = ~after_gaps(t, cfg.trim_after_gap_days)
+        t, f, e = t[keep], f[keep], e[keep]
+        if len(t) < cfg.min_points_per_sector:
+            continue
+        ok, flat = detrend(t, f, cfg.window_days)
+        t, f, e = t[ok], flat[ok], e[ok]
+        if exptime < cfg.bin_minutes * 60 * 0.75:
+            t, f, e = bin_lightcurve(t, f, e, cfg.bin_minutes)
+        if len(t) < cfg.min_points_per_sector // 4:
+            continue
+        parts.append(pd.DataFrame({"object_id": int(tic), "mjd": t + BTJD_TO_MJD, "band": f"s{sector:03d}",
+                                   "flux": f, "flux_err": e, "flag": False}))
+    if not parts:
+        return None
+    return pd.concat(parts, ignore_index=True).sort_values("mjd").reset_index(drop=True)
+
+
+def pipeline_config(cfg: TessSearchConfig, df):
+    days_with_data = df["mjd"].round(0).nunique()
+    pmax = float(min(cfg.pmax, max(1.0, days_with_data / 3.0)))
+    vet = VetConfig(**{"snr_min": cfg.snr_min, "odd_even_frac_min": 0.1, "secondary_frac_min": 0.1,
+                       "chromatic_frac_min": 0.25, "ellipsoidal_frac_min": 0.1, **cfg.vet})
+    return PipelineConfig(
+        prep=PrepConfig(season_offsets=False, min_points_per_band=20),
+        search=SearchConfig(pmin=cfg.pmin, pmax=pmax, band_factors={}, backend=cfg.backend,
+                            min_baseline=None),
+        vet=vet, min_points=200)
+
+
+def search(tic, sectors, star, cfg: TessSearchConfig):
+    """Search one star. Returns (row dict, PreparedLC or None, BLSResult or None)."""
+    df = build_frame(tic, sectors, cfg)
+    if df is None:
+        return {"object_id": int(tic), "disposition": "noise", "flags": "no_usable_data"}, None, None
+    pcfg = pipeline_config(cfg, df)
+    rstar, mstar = star.get("rad"), star.get("mass")
+    rstar = float(rstar) if rstar is not None and np.isfinite(rstar) else None
+    mstar = float(mstar) if mstar is not None and np.isfinite(mstar) else None
+    row, lc, res = process_star(df, np.nan, pcfg, return_details=True, rstar=rstar, mstar=mstar)
+    row["n_sectors"] = int(df["band"].nunique())
+    row["pmax_searched"] = pcfg.search.pmax
+    return row, lc, res
+
+
+def inject_box(sectors, period, t0, depth, duration):
+    """Copy of the sector list with a box transit multiplied in (for injection-recovery)."""
+    out = []
+    for sector, t, f, e, exptime in sectors:
+        ph = (t - t0) / period
+        ph -= np.floor(ph + 0.5)
+        f2 = f * np.where(np.abs(ph) * period < duration / 2, 1.0 - depth, 1.0)
+        out.append((sector, t, f2, e, exptime))
+    return out
+
+
+def diagnostic_png(row, lc, res, title=""):
+    """Vetting figure: detrended light curve, periodogram, fold, transit zoom, odd/even."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    P, t0, dur = row["period"], row["t0"] - lc.t_ref, row["duration"]
+    ph = phase(lc.t, P, t0)
+    fig = plt.figure(figsize=(10, 10), constrained_layout=True)
+    gs = fig.add_gridspec(4, 2)
+    ax = fig.add_subplot(gs[0, :])
+    # Sectors side by side (gaps between them compressed) so each is readable.
+    x0 = 0.0
+    for i, b in enumerate(lc.bands):
+        m = lc.band == i
+        tt = lc.t[m]
+        ax.plot(tt - tt.min() + x0, lc.y[m], ".", ms=1.5, color="#2a6fdb" if i % 2 == 0 else "#1f9d55")
+        intr = np.abs(ph[m]) * P < dur / 2
+        ax.plot((tt - tt.min() + x0)[intr], lc.y[m][intr], ".", ms=2.5, color="#d64545")
+        ax.text(x0 + 0.5, 1.02, b, transform=ax.get_xaxis_transform(), fontsize=7, color="#6b7385")
+        x0 += tt.max() - tt.min() + 2.0
+    ax.set_xlabel("days (sectors concatenated)")
+    ax.set_ylabel("rel. flux − 1")
+    ax = fig.add_subplot(gs[1, :])
+    if res is not None:
+        ax.plot(1 / res.freqs, np.sqrt(res.power), lw=0.5, color="#2a6fdb")
+        ax.axvline(P, color="#d64545", lw=0.8, alpha=0.6)
+        ax.set_xscale("log")
+    ax.set_xlabel("period (d)")
+    ax.set_ylabel("√Δχ² (coarse)")
+
+    def binned(x, y, n):
+        edges = np.linspace(x.min(), x.max(), n + 1)
+        i = np.clip(np.digitize(x, edges) - 1, 0, n - 1)
+        c = np.bincount(i, minlength=n)
+        s = np.bincount(i, weights=y, minlength=n)
+        ok = c > 0
+        return 0.5 * (edges[1:] + edges[:-1])[ok], s[ok] / c[ok]
+
+    ax = fig.add_subplot(gs[2, 0])
+    ax.plot(ph, lc.y, ".", ms=1, color="#9aa3b5")
+    bx, by = binned(ph, lc.y, 200)
+    ax.plot(bx, by, ".", ms=3, color="#1d2330")
+    ax.set_xlabel("phase")
+    ax.set_ylabel("rel. flux − 1")
+    ax = fig.add_subplot(gs[2, 1])
+    hrs = ph * P * 24
+    z = np.abs(hrs) < 3 * dur * 24
+    ax.plot(hrs[z], lc.y[z], ".", ms=1.5, color="#9aa3b5")
+    if z.sum() > 20:
+        bx, by = binned(hrs[z], lc.y[z], 60)
+        ax.plot(bx, by, "o", ms=3, color="#1d2330")
+    ax.axhline(-row["depth"], color="#d64545", lw=0.8, ls=":")
+    ax.set_xlabel("hours from mid-transit")
+    epoch = np.round((lc.t - t0) / P).astype(int)
+    for j, (name, sel) in enumerate((("odd", epoch % 2 == 1), ("even", epoch % 2 == 0))):
+        ax = fig.add_subplot(gs[3, j])
+        zz = z & sel
+        ax.plot(hrs[zz], lc.y[zz], ".", ms=1.5, color="#9aa3b5")
+        if zz.sum() > 20:
+            bx, by = binned(hrs[zz], lc.y[zz], 40)
+            ax.plot(bx, by, "o", ms=3, color="#1d2330")
+        d = row.get(f"depth_{name}")
+        if d is not None and np.isfinite(d):
+            ax.axhline(-d, color="#d64545", lw=0.8, ls=":")
+        ax.set_title(f"{name} transits", fontsize=9)
+        ax.set_xlabel("hours from mid-transit")
+    fig.suptitle(f"{title}  P={P:.5f} d  depth={row['depth'] * 1e3:.2f} ppt  dur={dur * 24:.2f} h  "
+                 f"SNR={row['snr']:.1f}  {row['disposition']}\n[{row['flags']}]", fontsize=9)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=90)
+    plt.close(fig)
+    return buf.getvalue()

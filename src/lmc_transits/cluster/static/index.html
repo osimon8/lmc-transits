@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transit Search Control</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">Transit Search Control</div>
+  <nav>
+    <a href="#/" data-nav="overview">Overview</a>
+    <a href="#/candidates" data-nav="candidates">Results</a>
+  </nav>
+  <div class="meta">
+    <span id="codever" class="muted"></span>
+    <button id="authbtn" class="btn small"></button>
+  </div>
+</header>
+<main id="view"></main>
+<div id="drawer" class="drawer hidden"></div>
+<div id="toast" class="toast hidden"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -39,7 +39,7 @@ def _empty_row(object_id, n_raw, n_used, reason):
 FLOAT_COLUMNS = (
     ["baseline", "period", "t0", "duration", "depth", "depth_err", "dchi2", "snr", "dchi2_free",
      "sde", "power_median", "power_std", "max_event_frac", "depth_odd", "depth_even",
-     "odd_even_sigma", "sec_depth", "sec_snr", "sec_scan_snr", "sec_scan_phase", "chrom_chi2",
+     "odd_even_sigma", "sec_depth", "sec_snr", "sec_scan_snr", "sec_scan_phase", "sec_scan_depth", "sec_scan_event_frac", "chrom_chi2", "chrom_frac",
      "chrom_p", "ellip_amp", "ellip_snr", "ellip2_amp", "ellip2_snr", "sin_p_amp", "sin_p_snr", "half_period_ratio",
      "double_period_ratio", "rho_star_implied", "mag_ref", "rstar_ms", "mstar_ms",
      "duration_ratio", "rp_rjup", "rp_rjup_min", "depth_min", "runtime_s"]
@@ -50,8 +50,11 @@ INT_COLUMNS = ["object_id", "n_points", "n_used", "n_bands", "n_in", "n_events",
                "n_bands_in", "chrom_dof"]
 
 
-def process_star(df, mag_r=np.nan, cfg: PipelineConfig | None = None, return_details=False):
-    """Search and vet one star's light curve (DataFrame, schema layout). Returns a dict row."""
+def process_star(df, mag_r=np.nan, cfg: PipelineConfig | None = None, return_details=False,
+                 rstar=None, mstar=None):
+    """Search and vet one star's light curve (DataFrame, schema layout). Returns a dict row.
+
+    rstar/mstar override the magnitude-based stellar radius/mass used in vetting."""
     cfg = cfg or PipelineConfig()
     t_start = time.perf_counter()
     lc = prepare_frame(df, cfg.prep)
@@ -67,7 +70,7 @@ def process_star(df, mag_r=np.nan, cfg: PipelineConfig | None = None, return_det
         return (row, lc, res) if return_details else row
 
     best = res.peaks[0]
-    m = vet(lc, k, best.period, best.t0, best.duration, mag_r, cfg.vet)
+    m = vet(lc, k, best.period, best.t0, best.duration, mag_r, cfg.vet, rstar=rstar, mstar=mstar)
     row = {
         "object_id": lc.object_id, "n_points": lc.n_raw, "n_used": lc.n, "n_bands": len(lc.bands),
         "baseline": lc.baseline, "period": best.period, "t0": best.t0 + lc.t_ref,

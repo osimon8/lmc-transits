@@ -1,0 +1,19 @@
+# systemd *user* unit for a worker running directly from the repo checkout (orion).
+# Other Linux machines use deploy/linux/worker.sh instead (see docs/cluster.md).
+[Unit]
+Description=lmc-transits worker
+After=lmc-coordinator.service network-online.target
+
+[Service]
+WorkingDirectory=%h/dev/lmc-transits
+Environment=LMC_CACHE_DIR=/home/owen/fast/astro-scratch/lmc-transits/cache
+# --auto-update: when the coordinator runs newer code, drain and exit; systemd restarts us on it.
+ExecStart=%h/dev/lmc-transits/.venv/bin/lmc worker --slots 10 --auto-update
+# SIGTERM makes the worker drain (finish running tasks, upload, exit).
+KillSignal=SIGTERM
+TimeoutStopSec=900
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

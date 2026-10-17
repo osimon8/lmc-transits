@@ -1,0 +1,232 @@
+"""Command-line entry point: ``lmc <command>``. Run ``lmc -h`` for the list."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import secrets
+import sys
+
+
+def _coord(args):
+    from .cluster.client import Coordinator
+    return Coordinator(getattr(args, "coordinator", None))
+
+
+# ---------------------------------------------------------------- coordinator
+def cmd_coord_init(args):
+    from .cluster.client import CONFIG_DIR
+    p = CONFIG_DIR / "token"
+    if p.exists() and not args.force:
+        print(f"token already exists at {p} (use --force to replace it; workers then need the new one)")
+        return
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    p.write_text(secrets.token_urlsafe(32) + "\n")
+    os.chmod(p, 0o600)
+    print(f"wrote {p}; copy it to each worker machine (same path) or pass LMC_TOKEN")
+
+
+def cmd_coord_serve(args):
+    from .cluster.server import serve
+    serve(args.host, args.port)
+
+
+def cmd_worker(args):
+    from .cluster.worker import main
+    sys.exit(main(args))
+
+
+# ---------------------------------------------------------------- jobs
+def cmd_jobs(args):
+    d = _coord(args).get("/api/overview").json()
+    for j in d["jobs"]:
+        c = j["counts"]
+        print(f"{j['id']:<28} {j['kind']:<16} {j['status']:<9} done {c.get('done', 0):>6}/{j['total']:<6}"
+              f" running {c.get('leased', 0):>4}  failed {c.get('failed', 0):>4}  {j['dispositions']}")
+    online = [w for w in d["workers"] if w["online"]]
+    print(f"\n{len(online)} workers online: " + ", ".join(f"{w['id']} ({w['info']['slots']}c/{w['info']['gpu_slots']}g)" for w in online))
+
+
+def cmd_job_action(args):
+    r = _coord(args).post(f"/api/jobs/{args.job}/action", json={"action": args.action}).json()
+    print(r)
+
+
+def cmd_test_job(args):
+    payloads = [{"seconds": args.seconds, "i": i} for i in range(args.n)]
+    print(_coord(args).submit(args.job, "sleep", payloads, description="cluster smoke test"))
+
+
+# ---------------------------------------------------------------- Track B (simulations)
+def cmd_sim_submit(args):
+    import pyarrow.parquet as pq
+
+    from . import config
+    ids = pq.read_table(config.DATA_DIR / args.dataset / "objects.parquet", columns=["object_id"]) \
+        .column(0).to_numpy()
+    ids.sort()
+    payloads = [{"dataset": args.dataset, "lo": int(ids[i]), "hi": int(ids[min(i + args.batch, len(ids)) - 1])}
+                for i in range(0, len(ids), args.batch)]
+    cfg = {"backend": args.backend}
+    print(_coord(args).submit(args.job or f"{args.dataset}-search", "sim_search", payloads,
+                              description=f"Rubin-sim search of {args.dataset}", config=cfg, prefers_gpu=True))
+
+
+# ---------------------------------------------------------------- Track A (halo x TESS)
+def cmd_halo_targets(args):
+    from .halo.gaia import build_targets
+    t = build_targets(refresh=args.refresh)
+    print(t["population"].value_counts().to_string())
+
+
+def cmd_halo_inventory(args):
+    from .halo.jobs import submit_inventory
+    submit_inventory(_coord(args), args.job, args.batch)
+
+
+def cmd_halo_search(args):
+    from .halo.jobs import submit_search
+    cfg = json.loads(args.config) if args.config else None
+    submit_search(_coord(args), args.inventory_job, args.job, cfg)
+
+
+def cmd_halo_run(args):
+    """Whole Track A pipeline; safe to re-run after any interruption."""
+    from .halo.jobs import submit_inventory, submit_search, wait_for_job
+    c = _coord(args)
+    submit_inventory(c, args.inventory_job, args.batch)
+    wait_for_job(c, args.inventory_job)
+    submit_search(c, args.inventory_job, args.job)
+    wait_for_job(c, args.job)
+    print("done; see the dashboard Results page, or `lmc halo collect`")
+
+
+def cmd_halo_collect(args):
+    from . import config
+    from .halo.jobs import job_results
+    df = job_results(args.job)
+    out = args.out or (config.DATA_DIR / "jobs" / args.job / "all_results.parquet")
+    df.to_parquet(out)
+    print(f"{len(df)} rows -> {out}")
+    if "disposition" in df:
+        print(df["disposition"].value_counts().to_string())
+
+
+# ---------------------------------------------------------------- EC2
+def cmd_ec2_launch(args):
+    from .cluster import ec2
+    ec2.launch(args.count, args.instance_type, args.coordinator_url, args.region, spot=not args.on_demand,
+               gpu=args.gpu, max_hours=args.max_hours, idle_minutes=args.idle_minutes, slots=args.slots,
+               dry_run=args.dry_run)
+
+
+def cmd_ec2_list(args):
+    from .cluster import ec2
+    ec2.list_instances(args.region)
+
+
+def cmd_ec2_terminate(args):
+    from .cluster import ec2
+    ec2.terminate(args.ids, args.region)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="lmc", description="Exoplanet transit search: cluster, Track A (halo x TESS), Track B (Rubin sims)")
+    p.add_argument("--coordinator", help="coordinator URL (default $LMC_COORDINATOR or http://127.0.0.1:8770)")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    c = sub.add_parser("coordinator", help="run the coordinator (task queue + dashboard)")
+    cs = c.add_subparsers(dest="sub", required=True)
+    x = cs.add_parser("init", help="create the shared token")
+    x.add_argument("--force", action="store_true")
+    x.set_defaults(fn=cmd_coord_init)
+    x = cs.add_parser("serve", help="serve the API and dashboard")
+    x.add_argument("--host", default="0.0.0.0")
+    x.add_argument("--port", type=int, default=8770)
+    x.set_defaults(fn=cmd_coord_serve)
+
+    w = sub.add_parser("worker", help="run a worker that pulls tasks from the coordinator")
+    w.add_argument("--slots", type=int, help="CPU task slots (default: cores - 1)")
+    w.add_argument("--gpu", choices=["auto", "yes", "no"], default="auto")
+    w.add_argument("--cache-dir", help="download cache + outbox (default ~/.cache/lmc-transits or $LMC_CACHE_DIR)")
+    w.add_argument("--name", help="suffix for the worker id, to run several on one host")
+    w.add_argument("--kinds", help="comma-separated task kinds to accept (default: all)")
+    w.add_argument("--exit-when-idle", type=float, metavar="MIN", help="exit after this many idle minutes")
+    w.add_argument("--auto-update", action="store_true", help="exit with code 75 when the coordinator runs newer code")
+    w.set_defaults(fn=cmd_worker)
+
+    x = sub.add_parser("jobs", help="list jobs and workers")
+    x.set_defaults(fn=cmd_jobs)
+    x = sub.add_parser("job", help="pause / resume / cancel / retry a job")
+    x.add_argument("job")
+    x.add_argument("action", choices=["pause", "resume", "cancel", "retry"])
+    x.set_defaults(fn=cmd_job_action)
+    x = sub.add_parser("test-job", help="submit sleep tasks to exercise the cluster")
+    x.add_argument("--job", default="smoke-test")
+    x.add_argument("-n", type=int, default=24)
+    x.add_argument("--seconds", type=float, default=5)
+    x.set_defaults(fn=cmd_test_job)
+
+    s = sub.add_parser("sim", help="Track B: Rubin simulation jobs")
+    ss = s.add_subparsers(dest="sub", required=True)
+    x = ss.add_parser("submit", help="search a simulated dataset on the cluster")
+    x.add_argument("--dataset", default="sim-dev-v1")
+    x.add_argument("--job")
+    x.add_argument("--batch", type=int, default=100)
+    x.add_argument("--backend", choices=["auto", "cpu", "gpu"], default="auto")
+    x.set_defaults(fn=cmd_sim_submit)
+
+    h = sub.add_parser("halo", help="Track A: halo stars x TESS")
+    hs = h.add_subparsers(dest="sub", required=True)
+    x = hs.add_parser("targets", help="select halo stars from Gaia DR3 (cached)")
+    x.add_argument("--refresh", action="store_true")
+    x.set_defaults(fn=cmd_halo_targets)
+    x = hs.add_parser("inventory", help="submit the TIC + TESS light-curve inventory job")
+    x.add_argument("--job", default="halo-inventory-v1")
+    x.add_argument("--batch", type=int, default=200)
+    x.set_defaults(fn=cmd_halo_inventory)
+    x = hs.add_parser("search", help="submit the transit search for inventoried stars")
+    x.add_argument("--inventory-job", default="halo-inventory-v1")
+    x.add_argument("--job", default="halo-search-v1")
+    x.add_argument("--config", help="JSON overrides of TessSearchConfig (new config => use a new --job)")
+    x.set_defaults(fn=cmd_halo_search)
+    x = hs.add_parser("run", help="targets -> inventory -> search, waiting in between (re-runnable)")
+    x.add_argument("--inventory-job", default="halo-inventory-v1")
+    x.add_argument("--job", default="halo-search-v1")
+    x.add_argument("--batch", type=int, default=200)
+    x.set_defaults(fn=cmd_halo_run)
+    x = hs.add_parser("collect", help="merge a job's per-task results into one parquet file")
+    x.add_argument("--job", default="halo-search-v1")
+    x.add_argument("--out")
+    x.set_defaults(fn=cmd_halo_collect)
+
+    e = sub.add_parser("ec2", help="extra workers on AWS EC2")
+    es = e.add_subparsers(dest="sub", required=True)
+    x = es.add_parser("launch")
+    x.add_argument("--count", type=int, default=1)
+    x.add_argument("--instance-type", default="c7a.4xlarge")
+    x.add_argument("--coordinator-url", default="http://100.115.244.62:8770",
+                   help="coordinator URL as seen from the tailnet")
+    x.add_argument("--region", default="us-east-1")
+    x.add_argument("--on-demand", action="store_true", help="on-demand instead of spot")
+    x.add_argument("--gpu", action="store_true", help="NVIDIA AMI (use with g4dn/g5/g6 types)")
+    x.add_argument("--max-hours", type=float, default=6.0)
+    x.add_argument("--idle-minutes", type=float, default=20.0)
+    x.add_argument("--slots", type=int)
+    x.add_argument("--dry-run", action="store_true", help="print the request without calling AWS")
+    x.set_defaults(fn=cmd_ec2_launch)
+    x = es.add_parser("list")
+    x.add_argument("--region", default="us-east-1")
+    x.set_defaults(fn=cmd_ec2_list)
+    x = es.add_parser("terminate")
+    x.add_argument("ids", nargs="*", help="instance ids (default: all lmc-transits instances)")
+    x.add_argument("--region", default="us-east-1")
+    x.set_defaults(fn=cmd_ec2_terminate)
+
+    args = p.parse_args(argv)
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()
