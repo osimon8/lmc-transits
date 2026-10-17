@@ -11,6 +11,9 @@ Everything needed to resume after a crash or restart lives here:
            loses at most the in-flight work of a dead worker.
 - results: one compact row per searched star, for the dashboard. The full output of each
            task is a parquet file under the job's results directory.
+- annotations: facts added to results after the search, keyed by (job, object, kind);
+           e.g. kind "known" = the known-object check (status + catalogue matches).
+           Re-running a check overwrites its own rows and nothing else.
 """
 
 from __future__ import annotations
@@ -82,6 +85,16 @@ CREATE TABLE IF NOT EXISTS results (
     PRIMARY KEY (job_id, object_id)
 );
 CREATE INDEX IF NOT EXISTS results_disp ON results(job_id, disposition, snr);
+CREATE INDEX IF NOT EXISTS results_task ON results(task_id);
+CREATE TABLE IF NOT EXISTS annotations (
+    job_id    TEXT NOT NULL,
+    object_id INTEGER NOT NULL,
+    kind      TEXT NOT NULL,
+    status    TEXT,
+    detail    TEXT,
+    updated   REAL NOT NULL,
+    PRIMARY KEY (job_id, object_id, kind)
+);
 CREATE TABLE IF NOT EXISTS events (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
     ts        REAL NOT NULL,
@@ -211,6 +224,32 @@ class Store:
             row = c.execute("SELECT command FROM workers WHERE id=?", (worker_id,)).fetchone()
         return (row["command"] if row else None), lost
 
+    def forget_worker(self, worker_id, online_s):
+        """Remove a worker from the table. Refused while it is online or holds leases, so
+        nothing in flight is orphaned; its finished work and history stay."""
+        with self.tx() as c:
+            w = c.execute("SELECT last_seen FROM workers WHERE id=?", (worker_id,)).fetchone()
+            if w is None:
+                return "unknown worker"
+            if time.time() - w["last_seen"] < online_s:
+                return "worker is online; drain or stop it first"
+            n = c.execute("SELECT COUNT(*) FROM tasks WHERE worker_id=? AND status='leased'", (worker_id,)).fetchone()[0]
+            if n:
+                return f"worker still holds {n} leases; wait for the reaper to requeue them"
+            c.execute("DELETE FROM workers WHERE id=?", (worker_id,))
+            self.event(f"worker {worker_id} removed", worker_id=worker_id, c=c)
+        return None
+
+    # ------------------------------------------------------------------ annotations
+    def annotate(self, job_id, kind, rows):
+        """rows: [(object_id, status, detail_dict)]; replaces this kind's rows for those objects."""
+        now = time.time()
+        with self.tx() as c:
+            c.executemany("INSERT OR REPLACE INTO annotations(job_id, object_id, kind, status, detail, updated)"
+                          " VALUES (?,?,?,?,?,?)",
+                          [(job_id, int(o), kind, st, json.dumps(d), now) for o, st, d in rows])
+            self.event(f"{job_id}: {len(rows)} '{kind}' annotations updated", c=c)
+
     def set_worker_command(self, worker_id, command):
         with self.tx() as c:
             c.execute("UPDATE workers SET command=? WHERE id=?", (command, worker_id))
@@ -327,7 +366,14 @@ class Store:
         disp = {}
         for r in res:
             disp.setdefault(r["job_id"], {})[r["disposition"] or "none"] = r["n"]
+        known = self.query("SELECT r.job_id, a.status, COUNT(*) AS n FROM results r JOIN annotations a"
+                           " ON a.job_id=r.job_id AND a.object_id=r.object_id AND a.kind='known'"
+                           " WHERE r.disposition='candidate' GROUP BY r.job_id, a.status")
+        kn = {}
+        for r in known:
+            kn.setdefault(r["job_id"], {})[r["status"]] = r["n"]
         for j in jobs:
+            j["candidates_known"] = kn.get(j["id"], {})
             j["config"] = json.loads(j["config"])
             j["counts"] = by.get(j["id"], {})
             j["total"] = sum(j["counts"].values())

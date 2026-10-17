@@ -59,21 +59,24 @@ $("#authbtn").onclick = () => {
 let timer = null;
 let chart = null;
 const routes = [
-  [/^#?\/?$/, overview],
-  [/^#\/job\/(.+)$/, jobView],
-  [/^#\/candidates$/, candidates],
+  [/^#?\/?$/, overview, "overview"],
+  [/^#\/job\/(.+)$/, jobView, "overview"],
+  [/^#\/candidates$/, candidates, "candidates"],
+  [/^#\/sky(?:\/([^/]+))?(?:\/(\d+))?(?:\/(globe|inside|galaxy))?$/, skyPage, "sky"],
 ];
 function route() {
   clearInterval(timer);
+  stopSky();
+  document.body.classList.remove("fullbleed");
   const h = location.hash || "#/";
-  for (const [re, fn] of routes) {
+  for (const [re, fn, nav] of routes) {
     const m = h.match(re);
     if (m) {
-      document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active",
-        (a.dataset.nav === "overview" && fn !== candidates) || (a.dataset.nav === "candidates" && fn === candidates)));
-      current = () => fn(...m.slice(1).map(decodeURIComponent));
+      document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === nav));
+      current = () => fn(...m.slice(1).map((x) => (x === undefined ? undefined : decodeURIComponent(x))));
       current();
-      if (fn !== candidates) timer = setInterval(() => current(), 5000);
+      // pages that poll on their own (or shouldn't be re-rendered under the user) are excluded
+      if (fn !== candidates && fn !== skyPage) timer = setInterval(() => current(), 5000);
       return;
     }
   }
@@ -115,7 +118,8 @@ function workerRow(w, admin, serverVer) {
 
 function jobRow(j, admin) {
   const c = j.counts, disp = j.dispositions || {};
-  const ds = Object.entries(disp).map(([k, v]) => `<span class="pill ${esc(k)}">${esc(k)} ${int(v)}</span>`).join(" ");
+  const ds = Object.entries(disp).map(([k, v]) => `<span class="pill ${esc(k)}">${esc(k)} ${int(v)}</span>`).join(" ")
+    + knownSummary(j.candidates_known);
   return `<tr class="click" onclick="location.hash='#/job/${encodeURIComponent(j.id)}'">
     <td><b>${esc(j.id)}</b><div class="muted">${esc(j.kind)}${j.description ? " · " + esc(j.description) : ""}</div></td>
     <td><span class="pill ${esc(j.status)}">${esc(j.status)}</span></td>
@@ -126,6 +130,21 @@ function jobRow(j, admin) {
       ${c.failed ? `<button class="btn small" onclick="act('/api/jobs/${encodeURIComponent(j.id)}/action',{action:'retry'})">Retry failed</button>` : ""}
       <button class="btn small danger" onclick="if(confirm('Cancel all pending tasks of ${esc(j.id)}?'))act('/api/jobs/${encodeURIComponent(j.id)}/action',{action:'cancel'})">Cancel</button></div>` : ""}</td>
   </tr>`;
+}
+
+// Known-object check summary of a job's candidates ("12 new · 40 known …").
+const KNOWN_LABEL = { new: "new", known_planet: "known planet", toi: "TOI", known_fp: "known FP", known_eb: "known EB",
+  contaminated: "contaminated", known_host: "known host, new period", known_variable: "known variable",
+  systematic: "systematic", unchecked: "not checked" };
+function knownPill(k) {
+  if (!k) return '<span class="pill known unchecked">not checked</span>';
+  return `<span class="pill known k-${esc(k)}" title="known-object check">${esc(KNOWN_LABEL[k] || k)}</span>`;
+}
+function knownSummary(kn) {
+  if (!kn || !Object.keys(kn).length) return "";
+  const order = ["new", "known_host", "toi", "known_planet", "contaminated", "known_eb", "known_fp", "known_variable", "systematic"];
+  return `<div class="muted" style="margin-top:4px;font-size:12px">candidates: ${order.filter((k) => kn[k])
+    .map((k) => `<span class="kdot k-${k}"></span>${int(kn[k])} ${esc(KNOWN_LABEL[k])}`).join(" · ")}</div>`;
 }
 
 async function overview() {
@@ -210,7 +229,7 @@ async function jobView(id) {
 }
 
 // ---------------------------------------------------------------- results / candidates
-let candState = { job: "", disposition: "candidate", min_snr: "", q: "", sort: "snr", offset: 0 };
+let candState = { job: "", disposition: "candidate", known: "", min_snr: "", q: "", sort: "snr", offset: 0 };
 
 async function candidates() {
   const saved = sessionStorage.getItem("job");
@@ -228,49 +247,332 @@ async function candidates() {
     <div class="filters">
       <select id="f-job">${opts([["", "All jobs"], ...jobs.map((j) => [j.id, j.id])], candState.job)}</select>
       <select id="f-disp">${opts([["", "Any disposition"], ["candidate", "candidate"], ["likely_eb", "likely_eb"], ["insufficient_events", "insufficient_events"]], candState.disposition)}</select>
+      <select id="f-known" title="known-object check">${opts([["", "Any known status"], ...Object.entries(KNOWN_LABEL).map(([k, l]) => [k, l])], candState.known)}</select>
       <input id="f-snr" type="number" step="0.5" placeholder="min SNR" value="${esc(candState.min_snr)}" style="width:100px">
       <input id="f-q" placeholder="id or flag contains…" value="${esc(candState.q)}">
       <select id="f-sort">${opts([["snr", "Sort: SNR"], ["period", "Sort: period"], ["depth", "Sort: depth"], ["object_id", "Sort: id"]], candState.sort)}</select>
       <button class="btn" id="f-go">Apply</button>
       <span class="muted">${int(d.total)} rows${d.total > 200 ? " (showing 200)" : ""}</span>
     </div>
-    ${d.rows.length ? `<table><thead><tr><th>Object</th><th>Job</th><th>Disposition</th><th>SNR</th><th>Period (d)</th><th>Depth (ppt)</th><th>Duration (h)</th><th>Population</th><th>Flags</th></tr></thead><tbody>
+    ${d.rows.length ? `<table><thead><tr><th>Object</th><th>Job</th><th>Disposition</th><th>SNR</th><th>Period (d)</th><th>Depth (ppt)</th><th>Duration (h)</th><th>Population</th><th>Known check</th><th>Flags</th></tr></thead><tbody>
     ${d.rows.map((r, i) => `<tr class="click" data-i="${i}">
       <td class="mono">${esc(r.extra.tic ? "TIC " + r.extra.tic : r.object_id)}</td><td class="muted">${esc(r.job_id)}</td>
       <td><span class="pill ${esc(r.disposition)}">${esc(r.disposition)}</span></td>
       <td>${num(r.snr, 1)}</td><td>${num(r.period, 4)}</td><td>${num(r.depth * 1000, 2)}</td><td>${num(r.duration * 24, 2)}</td>
-      <td>${esc(r.extra.population || "")}</td><td class="muted" style="max-width:260px">${esc(r.flags || "")}</td></tr>`).join("")}</tbody></table>`
+      <td>${esc(r.extra.population || "")}</td><td>${knownPill(r.known)}</td><td class="muted" style="max-width:260px">${esc(r.flags || "")}</td></tr>`).join("")}</tbody></table>`
       : '<div class="empty">No results match.</div>'}
   </div>`;
   const apply = () => {
-    candState = { job: $("#f-job").value, disposition: $("#f-disp").value, min_snr: $("#f-snr").value, q: $("#f-q").value, sort: $("#f-sort").value, offset: 0 };
+    candState = { job: $("#f-job").value, disposition: $("#f-disp").value, known: $("#f-known").value, min_snr: $("#f-snr").value, q: $("#f-q").value, sort: $("#f-sort").value, offset: 0 };
     candidates();
   };
   $("#f-go").onclick = apply;
-  ["#f-job", "#f-disp", "#f-sort"].forEach((s) => ($(s).onchange = apply));
+  ["#f-job", "#f-disp", "#f-known", "#f-sort"].forEach((s) => ($(s).onchange = apply));
   $("#f-q").onkeydown = (e) => { if (e.key === "Enter") apply(); };
   document.querySelectorAll("tr[data-i]").forEach((tr) => (tr.onclick = () => showResult(d.rows[+tr.dataset.i])));
 }
 
+function matchTable(ms) {
+  if (!ms || !ms.length) return '<div class="empty">No catalogue matches: nothing known at this position or period.</div>';
+  return `<table><thead><tr><th>Catalogue</th><th>Object</th><th>Relation</th><th>Type / disposition</th><th>Period (d)</th><th>Ratio</th><th>Sep (″)</th></tr></thead><tbody>
+    ${ms.map((m) => `<tr><td>${esc(m.catalog)}</td><td class="mono">${esc(m.name)}</td><td>${esc(m.relation)}</td><td>${esc(m.disposition || "")}</td>
+      <td>${num(m.period, 5)}</td><td>${m.ratio ? `<b>${esc(m.ratio)}</b>` : "–"}</td><td>${num(m.sep_arcsec, 1)}</td></tr>`).join("")}</tbody></table>`;
+}
+
+const KNOWN_HELP = {
+  new: "No catalogue explains this signal. It still needs the remaining vetting steps (docs/known-objects.md).",
+  known_planet: "This star hosts a confirmed planet at this period: a recovery, which validates the pipeline.",
+  toi: "Already a TESS Object of Interest at this period, still under follow-up.",
+  known_fp: "Already a TOI at this period, and TFOP dispositioned it a false positive / false alarm.",
+  known_eb: "The star is a catalogued eclipsing binary.",
+  contaminated: "A nearby catalogued variable/EB/TOI has a matching period: its light very likely leaks into our aperture.",
+  known_host: "The star hosts a known planet or TOI, but at a different period: possibly an additional planet. Worth a close look.",
+  known_variable: "The star is a catalogued (non-eclipsing) variable.",
+  systematic: "The period lies in a pile-up of the whole job's period distribution (e.g. TESS's 13.7-day orbit): very likely instrumental.",
+};
+
 function showResult(r) {
   const x = r.extra || {};
+  const sid = x.gaia_dr3 ? String(x.gaia_dr3) : null;
   const links = [];
   if (x.tic) {
     links.push(`<a target="_blank" rel="noopener" href="https://exofop.ipac.caltech.edu/tess/target.php?id=${encodeURIComponent(x.tic)}">ExoFOP</a>`);
     links.push(`<a target="_blank" rel="noopener" href="https://mast.stsci.edu/portal/Mashup/Clients/Mast/Portal.html?searchQuery=TIC%20${encodeURIComponent(x.tic)}">MAST</a>`);
   }
-  if (x.gaia_dr3) links.push(`<a target="_blank" rel="noopener" href="https://vizier.cds.unistra.fr/viz-bin/VizieR-5?-source=I/355/gaiadr3&Source=${encodeURIComponent(x.gaia_dr3)}">Gaia DR3</a>`);
-  const kv = Object.entries({ disposition: r.disposition, SNR: num(r.snr, 2), "period (d)": num(r.period, 6),
+  if (sid) {
+    links.push(`<a target="_blank" rel="noopener" href="https://vizier.cds.unistra.fr/viz-bin/VizieR-5?-source=I/355/gaiadr3&Source=${encodeURIComponent(sid)}">Gaia DR3</a>`);
+    links.push(`<a target="_blank" rel="noopener" href="https://simbad.cds.unistra.fr/simbad/sim-id?Ident=Gaia+DR3+${encodeURIComponent(sid)}">SIMBAD</a>`);
+    links.push(`<a href="#/sky/${encodeURIComponent(r.job_id)}/${encodeURIComponent(sid)}" onclick="$('#drawer').classList.add('hidden')">Open in Sky view</a>`);
+  }
+  const kd = r.known_detail || {};
+  const kv = Object.entries({ disposition: r.disposition, "known check": r.known || "not run", SNR: num(r.snr, 2), "period (d)": num(r.period, 6),
     "depth (ppt)": num(r.depth * 1000, 3), "duration (h)": num(r.duration * 24, 2), flags: r.flags || "–", ...x })
     .map(([k, v]) => `<div>${esc(k)}</div><div class="mono">${esc(typeof v === "object" ? JSON.stringify(v) : v)}</div>`).join("");
   const dr = $("#drawer");
   dr.innerHTML = `<button class="btn small close" onclick="$('#drawer').classList.add('hidden')">Close</button>
-    <h2>${esc(x.tic ? "TIC " + x.tic : "Object " + r.object_id)}</h2>
-    <div class="actions" style="margin-bottom:12px">${links.join(" · ")}</div>
-    ${r.plot ? `<img src="/api/files/${encodeURIComponent(r.job_id)}/${encodeURIComponent(r.plot)}" alt="Diagnostic plot">` : '<div class="empty">No diagnostic plot for this object (plots are made for candidates).</div>'}
-    <h2 style="margin-top:14px">Details</h2><div class="kv">${kv}</div>`;
+    <h2>${esc(x.tic ? "TIC " + x.tic : "Object " + r.object_id)} <span class="pill ${esc(r.disposition)}">${esc(r.disposition)}</span> ${r.disposition === "candidate" || r.known ? knownPill(r.known) : ""}</h2>
+    <div class="actions" style="margin-bottom:10px">${links.join(" · ")}</div>
+    ${r.known ? `<div class="note k-${esc(r.known)}">${esc(KNOWN_HELP[r.known] || "")}</div>` : ""}
+    <div class="tabs" id="dtabs">
+      <button data-t="lc" class="on">Light curve</button>
+      ${sid ? `<button data-t="sky">Sky position</button><button data-t="orbit">Galactic orbit</button><button data-t="real">Real sky</button>` : ""}
+      <button data-t="known">Known objects${kd.matches ? ` (${kd.matches.length})` : ""}</button>
+      <button data-t="details">Details</button>
+    </div>
+    <div id="dpane"></div>`;
   dr.classList.remove("hidden");
+  const panes = {
+    lc: (el) => { el.innerHTML = r.plot ? `<img src="/api/files/${encodeURIComponent(r.job_id)}/${encodeURIComponent(r.plot)}" alt="Diagnostic plot">` : '<div class="empty">No diagnostic plot for this object (plots are made for candidates and likely EBs with SNR ≥ 9).</div>'; },
+    details: (el) => { el.innerHTML = `<div class="kv">${kv}</div>`; },
+    known: (el) => { el.innerHTML = `${matchTable(kd.matches)}<p class="muted" style="font-size:12px">Neighbour rows are listed only when their period matches ours (ratio n:m within 0.3%). Catalogues and rules: docs/known-objects.md.</p>`; },
+    sky: (el) => drawerSky(el, r.job_id, sid, "globe"),
+    orbit: (el) => drawerSky(el, r.job_id, sid, "galaxy"),
+    real: async (el) => {
+      el.innerHTML = '<div class="aladin" id="aladin"></div><div class="muted" style="font-size:12px;margin-top:6px">DSS2 colour imagery (CDS Aladin Lite). Cyan: one TESS pixel (21″). Purple: neighbour search radius. Yellow: the star\'s motion from the DSS epoch (~1990) to Gaia (2016). Pink: catalogue matches.</div>';
+      try {
+        const st = await api(`/api/star/${encodeURIComponent(sid)}`);
+        await waitSky();
+        await window.Sky.mountAladin($("#aladin"), st, kd.matches || []);
+      } catch (e) { $("#aladin").innerHTML = `<div class="empty">Could not load imagery: ${esc(e.message)}</div>`; }
+    },
+  };
+  const show = (t) => {
+    document.querySelectorAll("#dtabs button").forEach((b) => b.classList.toggle("on", b.dataset.t === t));
+    panes[t]($("#dpane"));
+  };
+  document.querySelectorAll("#dtabs button").forEach((b) => (b.onclick = () => show(b.dataset.t)));
+  show("lc");
 }
+
+function waitSky() {
+  if (window.Sky) return Promise.resolve(window.Sky);
+  return new Promise((res, rej) => {
+    window.addEventListener("sky-ready", () => res(window.Sky), { once: true });
+    setTimeout(() => rej(new Error("3D module did not load (offline? the CDN is needed for three.js)")), 15000);
+  });
+}
+
+async function drawerSky(el, job, sid, mode) {
+  el.innerHTML = `<div class="sky-mini" id="skymini"><div class="empty" style="padding:20px">Loading 3D view…</div></div>
+    <div class="muted" style="font-size:12px;margin-top:6px" id="skycap"></div>`;
+  try {
+    const Sky = await waitSky();
+    const data = await Sky.loadSky(job);
+    if (!data.supported) { el.innerHTML = `<div class="empty">${esc(data.reason)}</div>`; return; }
+    const box = $("#skymini");
+    box.innerHTML = "";
+    const v = new Sky.SkyView(box, { mode, frame: "galactic", compact: true, colorBy: "status" });
+    v.setData(data);
+    v.focus(sid);
+    if (mode === "galaxy") {
+      $("#skycap").textContent = "Computing orbit…";
+      const o = await api(`/api/orbit/${encodeURIComponent(sid)}?gyr=1`);
+      v.showOrbit(o, sid);
+      $("#skycap").innerHTML = `Orbit over the next 1 Gyr in the MWPotential2014 model (galpy), drawn bright→faint with time. Pericentre ${num(o.rperi, 2)} kpc, apocentre ${num(o.rap, 1)} kpc, max height ${num(o.zmax, 1)} kpc, eccentricity ${num(o.e, 2)}. The disc is schematic. <a href="#/sky/${encodeURIComponent(job)}/${encodeURIComponent(sid)}/galaxy" onclick="$('#drawer').classList.add('hidden')">Full screen →</a>`;
+    } else {
+      $("#skycap").innerHTML = `Galactic coordinates, seen from outside the celestial sphere (east-west mirrored, like a desk globe). Drag to rotate. <a href="#/sky/${encodeURIComponent(job)}/${encodeURIComponent(sid)}" onclick="$('#drawer').classList.add('hidden')">Full screen →</a>`;
+    }
+  } catch (e) { el.innerHTML = `<div class="empty">3D view unavailable: ${esc(e.message)}</div>`; }
+}
+
+// ---------------------------------------------------------------- sky page
+let skyState = { view: null, poll: null, replay: null };
+function stopSky() {
+  clearTimeout(skyState.poll);
+  cancelAnimationFrame(skyState.replay?.raf || 0);
+  skyState.view?.dispose?.();
+  skyState = { view: null, poll: null, replay: null };
+}
+
+async function skyPage(job, sid, mode) {
+  stopSky();
+  document.body.classList.add("fullbleed");
+  let jobs = [];
+  try { jobs = (await api("/api/overview")).jobs.filter((j) => j.kind === "tess_search"); } catch {}
+  if (!job) job = (jobs.find((j) => j.status === "active" && (j.counts.leased || j.counts.pending)) || jobs[0])?.id;
+  const o = (vals, cur) => vals.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("");
+  $("#view").innerHTML = `
+  <div class="skypage">
+    <div id="skycanvas" class="sky-full"></div>
+    <aside class="skypanel" id="skypanel">
+      <button class="btn small collapse" id="sp-toggle" title="Hide / show panel">☰</button>
+      <div class="sp-body">
+        <h2>Search sky</h2>
+        <label>Job <select id="sp-job">${o(jobs.map((j) => [j.id, j.id]), job)}</select></label>
+        <div class="seg" id="sp-mode">
+          <button data-v="globe" class="on">Globe</button><button data-v="inside">Planetarium</button><button data-v="galaxy">Galaxy</button>
+        </div>
+        <div class="row2">
+          <label>Frame <select id="sp-frame">${o([["galactic", "Galactic"], ["equatorial", "Equatorial"]], "galactic")}</select></label>
+          <label>Colour <select id="sp-color">${o([["status", "Search status"], ["population", "Population"], ["known", "Known check"]], "status")}</select></label>
+        </div>
+        <div class="checks">
+          <label><input type="checkbox" id="sp-mw" checked> Milky Way</label>
+          <label><input type="checkbox" id="sp-grid" checked> Grid</label>
+          <label><input type="checkbox" id="sp-labels" checked> Labels</label>
+          <label><input type="checkbox" id="sp-only"> Results only</label>
+        </div>
+        <div class="find"><input id="sp-find" placeholder="Find TIC or Gaia DR3 id…"><button class="btn small" id="sp-go">Go</button></div>
+        <div id="sp-galaxybtns" class="actions hidden"><button class="btn small" id="sp-whole">Whole galaxy</button><button class="btn small" id="sp-local">Solar neighbourhood</button></div>
+        <h3>Legend</h3><div id="sp-legend" class="legend"></div>
+        <h3>Running now <span class="muted" id="sp-nrun"></span></h3><div id="sp-running" class="running"></div>
+        <h3>Replay</h3>
+        <div class="replay">
+          <button class="btn small" id="sp-play">▶ Replay search</button>
+          <select id="sp-speed">${o([["600", "10 min/s"], ["3600", "1 h/s"], ["14400", "4 h/s"]], "3600")}</select>
+          <input type="range" id="sp-t" min="0" max="1000" value="1000">
+          <div class="muted" id="sp-tlabel">live</div>
+        </div>
+      </div>
+    </aside>
+    <div class="skyinfo hidden" id="skyinfo"></div>
+  </div>`;
+  if (!job) { $("#skycanvas").innerHTML = '<div class="empty" style="padding:40px">No Track A search job yet. Run <span class="mono">lmc halo run</span>.</div>'; return; }
+  let Sky, data;
+  try {
+    Sky = await waitSky();
+    $("#skycanvas").innerHTML = '<div class="empty" style="padding:40px">Loading stars…</div>';
+    Sky.forgetSky(job);
+    data = await Sky.loadSky(job);
+  } catch (e) { $("#skycanvas").innerHTML = `<div class="empty" style="padding:40px">${esc(e.message)}</div>`; return; }
+  if (!data.supported) { $("#skycanvas").innerHTML = `<div class="empty" style="padding:40px">${esc(data.reason)}</div>`; return; }
+  $("#skycanvas").innerHTML = "";
+  const v = new Sky.SkyView($("#skycanvas"), { mode: "globe", frame: "galactic", onSelect: (s) => select(s, true) });
+  skyState.view = v;
+  v.setData(data);
+
+  const legendItems = () => {
+    const by = v.opts.colorBy, c = v.counts || {};
+    let items;
+    if (by === "population") items = [["accreted", "accreted"], ["unclassified", "unclassified"], ["in_situ", "in situ"]];
+    else if (by === "known") items = [["new", "new"], ["known_host", "known host, new period"], ["toi", "TOI"], ["known_planet", "known planet"], ["contaminated", "contaminated"], ["known_eb", "known EB"], ["known_fp", "known FP"], ["known_variable", "known variable"], ["systematic", "systematic"], ["unchecked", "not checked"]];
+    else items = [["leased", `searching now (${int(c.running || 0)})`], ["candidate", `candidate (${int(c.candidate || 0)})`], ["likely_eb", `likely EB (${int(c.likely_eb || 0)})`], ["insufficient_events", `too few transits (${int(c.insufficient_events || 0)})`], ["done", `searched, nothing (${int(c.done || 0)})`], ["pending", `queued (${int(c.pending || 0)})`], ["none", `not searched (${int(c.none || 0)})`]];
+    $("#sp-legend").innerHTML = items.map(([k, l]) => `<div><span class="sw" style="background:${Sky.cssColor(k)}"></span>${esc(l)}</div>`).join("")
+      + `<div class="muted" style="margin-top:6px">${int(data.n)} halo stars · ${by === "known" ? "colour applies to candidates" : "hover a star for details, click to select"}</div>`;
+  };
+  legendItems();
+
+  async function select(s, fly) {
+    v.focus(s, { fly });
+    const box = $("#skyinfo");
+    box.classList.remove("hidden");
+    box.innerHTML = '<div class="muted">Loading…</div>';
+    let st;
+    try { st = await api(`/api/star/${encodeURIComponent(s)}`); } catch (e) { box.innerHTML = esc(e.message); return; }
+    const res = (st.results || []).find((r) => r.job_id === job) || (st.results || [])[0];
+    const i = v.indexOf(s);
+    box.innerHTML = `<button class="btn small close" onclick="$('#skyinfo').classList.add('hidden')">×</button>
+      <h3>${i !== undefined && data.tic[i] ? "TIC " + data.tic[i] : "Gaia DR3 " + esc(s)}</h3>
+      <div class="muted mono" style="font-size:11px">Gaia DR3 ${esc(s)}</div>
+      <div class="kv" style="margin-top:8px">
+        <div>population</div><div>${esc(st.population || "–")}${st.gse_kin ? " · GSE-like orbit" : ""}${st.retro_kin ? " · retrograde" : ""}</div>
+        <div>distance</div><div>${st.distance_pc ? int(Math.round(st.distance_pc)) + " pc" : "–"}</div>
+        <div>G · BP−RP</div><div>${num(st.phot_g_mean_mag, 2)} · ${num(st.bp_rp, 2)}</div>
+        <div>[M/H] (GSP-Phot)</div><div>${num(st.mh_gspphot, 2)}</div>
+        <div>v<sub>Toomre</sub></div><div>${num(st.v_toomre, 0)} km/s</div>
+        <div>orbit e · L<sub>z</sub></div><div>${num(st.ecc, 2)} · ${num(st.lz, 0)} kpc km/s</div>
+        ${res ? `<div>result</div><div><span class="pill ${esc(res.disposition)}">${esc(res.disposition)}</span> ${res.known ? knownPill(res.known) : ""}</div>
+        <div>SNR · P</div><div>${num(res.snr, 1)} · ${num(res.period, 4)} d</div>` : `<div>result</div><div>${i !== undefined && data.statusName(i) === "done" ? "searched: no signal" : esc(i !== undefined ? data.statusName(i) : "–")}</div>`}
+      </div>
+      <div class="actions" style="margin-top:10px">
+        ${res ? `<button class="btn small" id="si-open">Open result</button>` : ""}
+        <button class="btn small" id="si-orbit">Show Galactic orbit</button>
+      </div>`;
+    if (res) $("#si-open").onclick = () => showResult(res);
+    $("#si-orbit").onclick = async () => {
+      setMode("galaxy");
+      v.focus(s, { fly: false });
+      try { v.showOrbit(await api(`/api/orbit/${encodeURIComponent(s)}?gyr=1`), s); } catch (e) { toast(e.message); }
+    };
+    const want = `#/sky/${encodeURIComponent(job)}/${encodeURIComponent(s)}${v.opts.mode !== "globe" ? "/" + v.opts.mode : ""}`;
+    if (location.hash !== want) history.replaceState(null, "", want);
+  }
+
+  function setMode(m) {
+    document.querySelectorAll("#sp-mode button").forEach((b) => b.classList.toggle("on", b.dataset.v === m));
+    $("#sp-galaxybtns").classList.toggle("hidden", m !== "galaxy");
+    $("#sp-frame").disabled = m === "galaxy";
+    v.set("mode", m);
+    if (v.focusSid) history.replaceState(null, "", `#/sky/${encodeURIComponent(job)}/${encodeURIComponent(v.focusSid)}${m !== "globe" ? "/" + m : ""}`);
+  }
+  document.querySelectorAll("#sp-mode button").forEach((b) => (b.onclick = () => setMode(b.dataset.v)));
+  $("#sp-frame").onchange = (e) => v.set("frame", e.target.value);
+  $("#sp-color").onchange = (e) => { v.set("colorBy", e.target.value); legendItems(); };
+  $("#sp-mw").onchange = (e) => v.set("milkyway", e.target.checked);
+  $("#sp-grid").onchange = (e) => v.set("grid", e.target.checked);
+  $("#sp-labels").onchange = (e) => v.set("labels", e.target.checked);
+  $("#sp-only").onchange = (e) => v.set("onlyResults", e.target.checked);
+  $("#sp-job").onchange = (e) => { location.hash = `#/sky/${encodeURIComponent(e.target.value)}`; };
+  $("#sp-whole").onclick = () => v.viewWholeGalaxy();
+  $("#sp-local").onclick = () => v.viewSolarNeighbourhood();
+  $("#sp-toggle").onclick = () => $("#skypanel").classList.toggle("collapsed");
+  const find = () => {
+    const q = $("#sp-find").value.trim().replace(/^(tic|gaia( dr3)?)\s*/i, "");
+    if (!q) return;
+    let s = data.index.has(q) ? q : null;
+    if (!s) { const i = data.tic.findIndex((t) => String(t) === q); if (i >= 0) s = data.sid[i]; }
+    if (s) select(s, true); else toast("Not in this job's target list");
+  };
+  $("#sp-go").onclick = find;
+  $("#sp-find").onkeydown = (e) => { if (e.key === "Enter") find(); };
+
+  // live polling
+  let since = Date.now() / 1000 - 5;
+  const runningList = (live) => {
+    $("#sp-nrun").textContent = live.running.length ? `(${live.running.length})` : "";
+    $("#sp-running").innerHTML = live.running.length ? live.running.slice(0, 40).map((r) => {
+      const i = data.index.get(r.sid);
+      return `<div class="click" data-sid="${esc(r.sid)}"><span class="sw pulse" style="background:${Sky.cssColor("leased")}"></span>${i !== undefined && data.tic[i] ? "TIC " + data.tic[i] : esc(r.sid)} <span class="muted">· ${esc(r.worker_id)} · ${ago(r.started)}</span></div>`;
+    }).join("") : '<div class="muted">Nothing running. Use Replay to watch the search unfold.</div>';
+    document.querySelectorAll("#sp-running [data-sid]").forEach((d) => (d.onclick = () => select(d.dataset.sid, true)));
+  };
+  const poll = async () => {
+    if (!$("#skycanvas")) return;
+    try {
+      const live = await api(`/api/sky/${encodeURIComponent(job)}/live?since=${since}`);
+      since = live.now - 1;
+      v.applyLive(live); legendItems();
+      runningList(live);
+      skyState.poll = setTimeout(poll, live.running.length ? 3000 : 15000);
+    } catch { skyState.poll = setTimeout(poll, 15000); }
+  };
+  poll();
+
+  // replay: re-run the job's history (task start/finish times) at speed
+  const tmax = Math.max(0, ...data.finished.filter((x) => x != null));
+  const rp = (skyState.replay = { on: false, t: tmax, raf: 0 });
+  const label = () => { $("#sp-tlabel").textContent = rp.on || rp.t < tmax ? `${new Date((data.t0 + rp.t) * 1000).toLocaleString()} (${dur(rp.t)} into the run)` : "live"; };
+  const setT = (t, live = false) => {
+    rp.t = Math.max(0, Math.min(tmax, t));
+    $("#sp-t").value = tmax ? Math.round((1000 * rp.t) / tmax) : 1000;
+    v.setReplay(live ? null : rp.t);
+    label(); legendItems();
+  };
+  $("#sp-t").oninput = (e) => { rp.on = false; $("#sp-play").textContent = "▶ Replay search"; const t = (+e.target.value / 1000) * tmax; setT(t, +e.target.value >= 1000); };
+  $("#sp-play").onclick = () => {
+    if (!tmax) { toast("Nothing has finished in this job yet"); return; }
+    rp.on = !rp.on;
+    $("#sp-play").textContent = rp.on ? "❚❚ Pause" : "▶ Replay search";
+    if (rp.on && rp.t >= tmax) setT(0);
+    let last = performance.now();
+    const step = (now) => {
+      if (!rp.on) return;
+      const dt = (now - last) / 1000; last = now;
+      const t = rp.t + dt * +$("#sp-speed").value;
+      if (t >= tmax) { rp.on = false; $("#sp-play").textContent = "▶ Replay search"; setT(tmax, true); return; }
+      setT(t);
+      rp.raf = requestAnimationFrame(step);
+    };
+    rp.raf = requestAnimationFrame(step);
+  };
+
+  if (mode && mode !== "globe") setMode(mode);
+  if (sid) {
+    await select(sid, true);
+    if (mode === "galaxy") $("#si-orbit")?.click();
+  }
+}
+
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("#drawer").classList.add("hidden"); });
 
 renderAuth();

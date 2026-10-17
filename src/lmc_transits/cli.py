@@ -53,6 +53,21 @@ def cmd_job_action(args):
     print(r)
 
 
+def cmd_node(args):
+    """Drain / stop / resume / forget a worker node."""
+    import httpx
+    c = _coord(args)
+    try:
+        if args.action == "forget":
+            c.delete(f"/api/workers/{args.worker}")
+        else:
+            cmd = {"drain": "drain", "stop": "stop", "resume": None}[args.action]
+            c.post(f"/api/workers/{args.worker}/command", json={"command": cmd})
+    except httpx.HTTPStatusError as e:
+        sys.exit(f"refused: {e.response.json().get('detail', e.response.text)}")
+    print(f"{args.worker}: {args.action} ok")
+
+
 def cmd_test_job(args):
     payloads = [{"seconds": args.seconds, "i": i} for i in range(args.n)]
     print(_coord(args).submit(args.job, "sleep", payloads, description="cluster smoke test"))
@@ -95,13 +110,20 @@ def cmd_halo_search(args):
 
 def cmd_halo_run(args):
     """Whole Track A pipeline; safe to re-run after any interruption."""
-    from .halo.jobs import submit_inventory, submit_search, wait_for_job
+    from .halo.jobs import known_check, submit_inventory, submit_search, wait_for_job
     c = _coord(args)
     submit_inventory(c, args.inventory_job, args.batch)
     wait_for_job(c, args.inventory_job)
     submit_search(c, args.inventory_job, args.job)
     wait_for_job(c, args.job)
+    known_check(c, args.job)
     print("done; see the dashboard Results page, or `lmc halo collect`")
+
+
+def cmd_halo_known(args):
+    from .halo.jobs import known_check
+    cfg = {k: v for k, v in (("radius_arcsec", args.radius), ("period_tol", args.period_tol)) if v is not None}
+    known_check(_coord(args), args.job, refresh=args.refresh, **cfg)
 
 
 def cmd_halo_collect(args):
@@ -164,6 +186,12 @@ def main(argv=None):
     x.add_argument("job")
     x.add_argument("action", choices=["pause", "resume", "cancel", "retry"])
     x.set_defaults(fn=cmd_job_action)
+    x = sub.add_parser("node", help="drain / stop / resume / forget a worker node")
+    x.add_argument("action", choices=["drain", "stop", "resume", "forget"],
+                   help="drain: finish running tasks then exit; stop: release tasks and exit now;"
+                        " resume: cancel a pending drain/stop; forget: remove an offline node from the list")
+    x.add_argument("worker", help="worker id, as shown by `lmc jobs`")
+    x.set_defaults(fn=cmd_node)
     x = sub.add_parser("test-job", help="submit sleep tasks to exercise the cluster")
     x.add_argument("--job", default="smoke-test")
     x.add_argument("-n", type=int, default=24)
@@ -199,6 +227,12 @@ def main(argv=None):
     x.add_argument("--job", default="halo-search-v1")
     x.add_argument("--batch", type=int, default=200)
     x.set_defaults(fn=cmd_halo_run)
+    x = hs.add_parser("known", help="known-object check: TOIs, known planets, EBs, variables, neighbours, pile-ups")
+    x.add_argument("--job", default="halo-search-v1")
+    x.add_argument("--refresh", action="store_true", help="re-download the catalogues")
+    x.add_argument("--radius", type=float, help="neighbour radius, arcsec (default 150)")
+    x.add_argument("--period-tol", type=float, help="fractional period-ratio tolerance (default 0.003)")
+    x.set_defaults(fn=cmd_halo_known)
     x = hs.add_parser("collect", help="merge a job's per-task results into one parquet file")
     x.add_argument("--job", default="halo-search-v1")
     x.add_argument("--out")

@@ -26,6 +26,7 @@ from pathlib import Path
 import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -59,6 +60,7 @@ def create_app(data_dir=None, token=None, start_reaper=True):
     if not S.token:
         raise SystemExit(f"no token: run `lmc coordinator init` (writes {CONFIG_DIR / 'token'})")
     app = FastAPI(title="lmc-transits coordinator", docs_url="/api/docs")
+    app.add_middleware(GZipMiddleware, minimum_size=2048)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     _routes(app)
     if start_reaper:
@@ -138,6 +140,11 @@ class Action(BaseModel):
 
 class Command(BaseModel):
     command: str | None
+
+
+class Annotations(BaseModel):
+    kind: str
+    rows: list[dict]     # {"object_id", "status", "detail"}
 
 
 def _routes(app):
@@ -270,6 +277,22 @@ def _routes(app):
         S.store.set_worker_command(worker_id, b.command)
         return {"ok": True}
 
+    @app.delete("/api/workers/{worker_id}", dependencies=auth)
+    def forget_worker(worker_id: str):
+        err = S.store.forget_worker(worker_id, WORKER_ONLINE_S)
+        if err:
+            raise HTTPException(409, err)
+        return {"ok": True}
+
+    @app.post("/api/jobs/{job_id}/annotations", dependencies=auth)
+    def annotate(job_id: str, b: Annotations):
+        if not SAFE.match(b.kind):
+            raise HTTPException(400, "bad kind")
+        if S.store.job_config(job_id) is None:
+            raise HTTPException(404, "unknown job")
+        S.store.annotate(job_id, b.kind, [(r["object_id"], r.get("status"), r.get("detail") or {}) for r in b.rows])
+        return {"ok": True, "n": len(b.rows)}
+
     @app.get("/api/auth/check", dependencies=auth)
     def auth_check():
         return {"ok": True}
@@ -321,23 +344,67 @@ def _routes(app):
 
     @app.get("/api/results")
     def results(job: str | None = None, disposition: str | None = None, min_snr: float | None = None,
-                q: str | None = None, sort: str = "snr", limit: int = Query(200, le=5000), offset: int = 0):
+                q: str | None = None, known: str | None = None, sort: str = "snr",
+                limit: int = Query(200, le=5000), offset: int = 0):
+        """Result rows, with the known-object check (``known``, ``known_detail``) joined in.
+        ``known`` filters on its status; "unchecked" selects rows the check hasn't seen."""
         where, args = [], []
         if job:
-            where.append("job_id=?"); args.append(job)
+            where.append("r.job_id=?"); args.append(job)
         if disposition:
-            where.append("disposition=?"); args.append(disposition)
+            where.append("r.disposition=?"); args.append(disposition)
         if min_snr is not None:
-            where.append("snr>=?"); args.append(min_snr)
+            where.append("r.snr>=?"); args.append(min_snr)
         if q:
-            where.append("(CAST(object_id AS TEXT) LIKE ? OR flags LIKE ?)"); args += [f"%{q}%", f"%{q}%"]
-        col = {"snr": "snr DESC", "period": "period", "depth": "depth DESC", "object_id": "object_id"}.get(sort, "snr DESC")
-        sql = "SELECT * FROM results" + (" WHERE " + " AND ".join(where) if where else "")
-        total = S.store.query(sql.replace("SELECT *", "SELECT COUNT(*) AS n"), args)[0]["n"]
-        rows = S.store.query(sql + f" ORDER BY {col} NULLS LAST LIMIT ? OFFSET ?", (*args, limit, offset))
+            where.append("(CAST(r.object_id AS TEXT) LIKE ? OR r.flags LIKE ? OR a.detail LIKE ?)")
+            args += [f"%{q}%"] * 3
+        if known == "unchecked":
+            where.append("a.status IS NULL")
+        elif known:
+            where.append("a.status=?"); args.append(known)
+        col = {"snr": "r.snr DESC", "period": "r.period", "depth": "r.depth DESC",
+               "object_id": "r.object_id"}.get(sort, "r.snr DESC")
+        frm = (" FROM results r LEFT JOIN annotations a ON a.job_id=r.job_id AND a.object_id=r.object_id"
+               " AND a.kind='known'" + (" WHERE " + " AND ".join(where) if where else ""))
+        total = S.store.query("SELECT COUNT(*) AS n" + frm, args)[0]["n"]
+        rows = S.store.query("SELECT r.*, a.status AS known, a.detail AS known_detail" + frm +
+                             f" ORDER BY {col} NULLS LAST LIMIT ? OFFSET ?", (*args, limit, offset))
         for r in rows:
             r["extra"] = json.loads(r["extra"] or "{}")
+            r["known_detail"] = json.loads(r["known_detail"]) if r["known_detail"] else None
+            if r["extra"].get("gaia_dr3") is not None:
+                r["extra"]["gaia_dr3"] = str(r["extra"]["gaia_dr3"])     # > 2**53: keep exact in JS
+            if r["extra"].get("source_id") is not None:
+                r["extra"]["source_id"] = str(r["extra"]["source_id"])
         return {"total": total, "rows": rows}
+
+    # ------------------------------------------------------------ sky / galaxy views (Track A)
+    @app.get("/api/sky/{job_id}")
+    def sky(job_id: str):
+        from ..halo import sky as hs
+        return hs.sky_payload(S.store, S.data_dir, job_id)
+
+    @app.get("/api/sky/{job_id}/live")
+    def sky_live(job_id: str, since: float = 0):
+        from ..halo import sky as hs
+        return {"now": time.time(), **hs.live(S.store, job_id, since)}
+
+    @app.get("/api/star/{source_id}")
+    def star(source_id: str):
+        from ..halo import sky as hs
+        if not source_id.isdigit():
+            raise HTTPException(400, "Gaia source ids are digits")
+        return hs.star(S.store, S.data_dir, source_id)
+
+    @app.get("/api/orbit/{source_id}")
+    def orbit(source_id: str, gyr: float = Query(1.0, gt=0, le=5)):
+        from ..halo import sky as hs
+        if not source_id.isdigit():
+            raise HTTPException(400, "Gaia source ids are digits")
+        o = hs.orbit(S.data_dir, source_id, gyr)
+        if o is None:
+            raise HTTPException(404, "not in the halo target list")
+        return o
 
     @app.get("/api/files/{job_id}/{name}")
     def files(job_id: str, name: str):
@@ -362,7 +429,8 @@ def _routes(app):
 
     @app.get("/bootstrap/{name}", response_class=PlainTextResponse)
     def bootstrap(name: str, request: Request):
-        scripts = {"worker.sh": "linux/worker.sh", "worker.ps1": "windows/worker.ps1"}
+        scripts = {"worker.sh": "linux/worker.sh", "worker.ps1": "windows/worker.ps1",
+                   "lmc-worker-remote.service": "systemd/lmc-worker-remote.service"}
         if name not in scripts:
             raise HTTPException(404, "no such script")
         text = (REPO_ROOT / "deploy" / scripts[name]).read_text()

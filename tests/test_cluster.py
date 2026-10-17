@@ -123,6 +123,70 @@ def test_api_round_trip(client, tmp_path):
     assert ov["totals"]["done"] == 1
 
 
+def _complete(client, h, worker, tid, results):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("summary.json", json.dumps({"n_objects": 1}))
+        z.writestr("results.json", json.dumps(results))
+    return client.post(f"/api/tasks/{tid}/complete", headers=h, params={"worker_id": worker},
+                       files={"bundle": ("b.zip", buf.getvalue(), "application/zip")})
+
+
+def test_annotations_sky_and_star(client, tmp_path):
+    import pandas as pd
+    h = {"Authorization": f"Bearer {TOKEN}"}
+    big = 6789553609405358976                      # > 2**53: must survive every hop exactly
+    (tmp_path / "halo").mkdir()
+    pd.DataFrame({"source_id": [big, 42], "ra": [10.0, 20.0], "dec": [-5.0, 5.0], "l": [100.0, 200.0],
+                  "b": [-30.0, 40.0], "parallax": [2.0, 1.0], "pmra": [50.0, 1.0], "pmdec": [-80.0, 2.0],
+                  "radial_velocity": [200.0, -150.0], "phot_g_mean_mag": [12.0, 13.0], "x_kpc": [-8.0, -8.5],
+                  "y_kpc": [0.1, 0.2], "z_kpc": [-0.3, 0.6], "population": ["accreted", "in_situ"]}
+                 ).to_parquet(tmp_path / "halo" / "targets.parquet")
+    payloads = [{"stars": [{"tic": 7, "source_id": big, "sectors": []}]}, {"stars": [{"tic": 8, "source_id": 42, "sectors": []}]}]
+    client.post("/api/jobs", headers=h, json={"job_id": "s1", "kind": "tess_search", "payloads": payloads})
+    client.post("/api/workers/register", headers=h, json={"worker_id": "w", "hostname": "h", "info": {"slots": 2}})
+    tasks = client.post("/api/tasks/claim", headers=h, json={"worker_id": "w", "kinds": ["tess_search"], "n_cpu": 2}).json()["tasks"]
+    t_big = next(t for t in tasks if t["payload"]["stars"][0]["tic"] == 7)
+    _complete(client, h, "w", t_big["id"], [{"object_id": 7, "disposition": "candidate", "snr": 15.0, "period": 3.2,
+                                             "extra": {"tic": 7, "gaia_dr3": big}}])
+
+    # sky: both targets present, ids as exact strings, states right (one done+candidate, one running)
+    sky = client.get("/api/sky/s1").json()
+    assert sky["supported"] and set(sky["sid"]) == {str(big), "42"}
+    i = sky["sid"].index(str(big))
+    assert sky["vocab"]["disposition"][sky["disp"][i]] == "candidate"
+    assert sky["vocab"]["status"][sky["status"][sky["sid"].index("42")]] == "leased"
+    live = client.get("/api/sky/s1/live", params={"since": 0}).json()
+    assert [r["sid"] for r in live["running"]] == ["42"] and live["finished"][0]["sid"] == str(big)
+
+    # annotations: stored, joined into results, filterable, counted per job
+    r = client.post("/api/jobs/s1/annotations", headers=h, json={"kind": "known", "rows": [
+        {"object_id": 7, "status": "new", "detail": {"matches": []}}]})
+    assert r.status_code == 200
+    res = client.get("/api/results", params={"job": "s1", "known": "new"}).json()
+    assert res["total"] == 1 and res["rows"][0]["known"] == "new" and res["rows"][0]["extra"]["gaia_dr3"] == str(big)
+    assert client.get("/api/results", params={"job": "s1", "known": "unchecked"}).json()["total"] == 0
+    job = next(j for j in client.get("/api/overview").json()["jobs"] if j["id"] == "s1")
+    assert job["candidates_known"] == {"new": 1}
+    assert client.post("/api/jobs/s1/annotations", json={"kind": "known", "rows": []}).status_code == 401
+
+    st = client.get(f"/api/star/{big}").json()
+    assert st["source_id"] == str(big) and st["results"][0]["known"] == "new" and st["distance_pc"] == 500.0
+
+
+def test_forget_worker_only_when_offline_and_idle(client):
+    h = {"Authorization": f"Bearer {TOKEN}"}
+    client.post("/api/workers/register", headers=h, json={"worker_id": "lap", "hostname": "h", "info": {"slots": 1}})
+    assert client.delete("/api/workers/lap", headers=h).status_code == 409          # online
+    from lmc_transits.cluster import server
+    server.S.store.query("SELECT 1")
+    with server.S.store.tx() as c:
+        c.execute("UPDATE workers SET last_seen = 0 WHERE id='lap'")
+    assert client.delete("/api/workers/lap", headers=h).status_code == 200
+    assert all(w["id"] != "lap" for w in client.get("/api/overview").json()["workers"])
+    assert client.delete("/api/workers/nope", headers=h).status_code == 409
+
+
 # ---------------------------------------------------------------- end to end, with crashes
 
 def _free_port():
@@ -184,6 +248,45 @@ def test_end_to_end_survives_worker_kill_and_coordinator_restart(tmp_path):
         assert _wait(lambda: _counts(port).get("done", 0) == 6 and _counts(port).get("failed", 0) == 1, 60), _counts(port)
         w2.send_signal(signal.SIGTERM)
         w2.wait(30)
+    finally:
+        srv.terminate()
+        srv.wait(10)
+
+
+def test_worker_survives_a_dying_task_process(tmp_path):
+    """A task process killed outright (like an OOM kill) breaks its process pool. The worker
+    must record a retryable failure, replace the pool and carry on, not crash."""
+    from lmc_transits.cluster.client import Coordinator
+    port = _free_port()
+    srv = _start_server(tmp_path, port)
+    w = None
+    try:
+        c = Coordinator(f"http://127.0.0.1:{port}", TOKEN)
+        c.submit("crash", "sleep", [{"seconds": 0.2, "crash": "x"}] + [{"seconds": 0.5, "i": i} for i in range(4)],
+                 max_attempts=3)
+        w = _start_worker(tmp_path, port, "c", "--slots", "1", "--exit-when-idle", "0.3")
+        assert _wait(lambda: _counts(port).get("done", 0) == 5, 60), _counts(port)
+        assert w.poll() is None or w.returncode == 0          # still alive, or idled out cleanly
+    finally:
+        if w and w.poll() is None:
+            w.kill()
+        srv.terminate()
+        srv.wait(10)
+
+
+def test_drain_command_exits_with_parked_code(tmp_path):
+    from lmc_transits.cluster.client import Coordinator
+    from lmc_transits.cluster.worker import EXIT_PARKED
+    port = _free_port()
+    srv = _start_server(tmp_path, port)
+    try:
+        c = Coordinator(f"http://127.0.0.1:{port}", TOKEN)
+        c.submit("drain", "sleep", [{"seconds": 1, "i": i} for i in range(3)])
+        w = _start_worker(tmp_path, port, "d", "--slots", "1")
+        assert _wait(lambda: _counts(port).get("leased", 0) == 1, 30)
+        c.post(f"/api/workers/{socket.gethostname()}-d/command", json={"command": "drain"})
+        assert w.wait(60) == EXIT_PARKED
+        assert _counts(port).get("done", 0) >= 1 and _counts(port).get("leased", 0) == 0
     finally:
         srv.terminate()
         srv.wait(10)

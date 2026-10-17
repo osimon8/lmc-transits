@@ -29,6 +29,7 @@ import time
 import traceback
 import zipfile
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 from ..version import code_version
@@ -36,6 +37,8 @@ from .client import Coordinator, Unavailable
 from .tasks import HANDLERS
 
 EXIT_UPDATE = 75   # exit code asking the wrapper script to reinstall and restart
+EXIT_PARKED = 3    # drained/stopped from the dashboard or `lmc node`: service managers must not restart
+                   # us (the systemd units set RestartPreventExitStatus=3); start the service to rejoin
 LOG_PREFIX = "[worker]"
 
 
@@ -212,6 +215,7 @@ class Worker:
                 if cmd in ("drain", "stop") and not self.draining:
                     log(f"coordinator requested {cmd}")
                     self.draining = True
+                    self.exit_code = EXIT_PARKED
                     if cmd == "stop":
                         self.stop_now = True
                 if self.auto_update and r.get("code_version") not in (None, code_version()) and not self.draining:
@@ -265,10 +269,13 @@ class Worker:
             log("code version differs from coordinator: exiting for update")
             return EXIT_UPDATE
         ctx = mp.get_context("spawn")
-        cpu_pool = ProcessPoolExecutor(self.n_cpu, mp_context=ctx, initializer=_child_init, initargs=(None,),
-                                       max_tasks_per_child=50) if self.n_cpu else None
-        gpu_pools = [ProcessPoolExecutor(1, mp_context=ctx, initializer=_child_init, initargs=(i,),
-                                         max_tasks_per_child=50) for i in range(self.n_gpu)]
+
+        def make_pool(gpu_index):
+            n = 1 if gpu_index is not None else self.n_cpu
+            return ProcessPoolExecutor(n, mp_context=ctx, initializer=_child_init, initargs=(gpu_index,),
+                                       max_tasks_per_child=50)
+        cpu_pool = make_pool(None) if self.n_cpu else None
+        gpu_pools = [make_pool(i) for i in range(self.n_gpu)]
         hb = threading.Thread(target=self.heartbeat_loop, daemon=True)
         hb.start()
         try:
@@ -294,8 +301,20 @@ class Worker:
                             continue
                         gi = free_gpu.pop(0) if t["gpu"] and free_gpu else None
                         pool = gpu_pools[gi] if gi is not None else cpu_pool
-                        fut = pool.submit(run_task, t, str(self.cache_dir), str(self.outbox),
-                                          self.coord.url, self.coord.token, cfg)
+                        args = (run_task, t, str(self.cache_dir), str(self.outbox), self.coord.url, self.coord.token, cfg)
+                        try:
+                            fut = pool.submit(*args)
+                        except BrokenProcessPool:
+                            # A task process died (OOM kill, segfault). The pool's in-flight tasks
+                            # come back as retryable failures via _reap_finished; start a new pool.
+                            log("a task process died; replacing its process pool")
+                            pool.shutdown(wait=False, cancel_futures=True)
+                            pool = make_pool(gi)
+                            if gi is None:
+                                cpu_pool = pool
+                            else:
+                                gpu_pools[gi] = pool
+                            fut = pool.submit(*args)
                         with self.lock:
                             self.running[t["id"]] = (fut, t, gi)
                         log(f"started {t['kind']} {t['id']} (job {t['job_id']}, attempt {t['attempts']}"

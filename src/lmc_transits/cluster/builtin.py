@@ -8,8 +8,12 @@ from .tasks import TaskResult
 
 
 def sleep_task(payload, ctx):
-    """For testing the cluster: sleep, optionally fail."""
+    """For testing the cluster: sleep, optionally fail or kill the task process outright."""
     time.sleep(float(payload.get("seconds", 1)))
+    if payload.get("crash") and not (ctx.cache_dir / f"crashed-{payload['crash']}").exists():
+        import os
+        (ctx.cache_dir / f"crashed-{payload['crash']}").touch()   # crash only on the first attempt
+        os._exit(1)
     if payload.get("fail"):
         raise RuntimeError("asked to fail")
     return TaskResult(summary={"n_objects": 0, "slept": payload.get("seconds", 1)})

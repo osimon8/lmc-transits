@@ -12,6 +12,8 @@ Recent work: Kunimoto et al. 2026 (arXiv:2605.19000) and Sun et al. 2026
 lmc halo targets      Gaia DR3 query -> orbits -> halo / accreted tags      (local, cached)
 lmc halo inventory    TIC cross-match + list of TESS light curves per star  (cluster job)
 lmc halo search       download light curves, detrend, BLS search, vetting   (cluster job)
+lmc halo known        known-object check: TOIs, planets, EBs, variables,    (coordinator host)
+                      contaminating neighbours, period pile-ups
 lmc halo collect      merge per-task results into one parquet file
 lmc halo run          all of the above in order; safe to re-run at any point
 ```
@@ -58,6 +60,10 @@ lmc halo run          all of the above in order; safe to re-run at any point
   TESS-SPOC FFI > QLP. 20-s cadence and data-validation files are skipped.
 - **Speed:** MAST's TIC service is slow and erratic (40–300 s per batch), so retries are
   generous (6 attempts).
+- **Ids:** Gaia source ids have 19 digits and don't fit in a float64. Every step keeps
+  them as 64-bit integers, or as strings in JSON for the browser. A float conversion
+  once silently broke 64% of the TIC matches (see [run-log.md](run-log.md)); there are
+  guards and tests for it now.
 
 ### 3. Search (`tess_search` tasks, one star each)
 
@@ -78,6 +84,22 @@ lmc halo run          all of the above in order; safe to re-run at any point
   - The stellar radius comes from the TIC, so the implied planet radius is real.
 - **Threshold:** SNR ≥ 9.
 
+### 4. Known-object check (`lmc halo known`)
+
+Every non-noise result is checked against the TOI list, confirmed planets, TESS and
+Gaia eclipsing-binary catalogues and VSX. Each check looks at the star itself and at
+neighbours within 150″ with a matching period. The check also flags periods that pile
+up across the whole job, which is what instrumental artefacts do. Each result gets a
+status: `new`, `known_planet`, `toi`, `known_fp`, `known_eb`, `contaminated`, `known_host`,
+`known_variable` or `systematic`. Full rules: [known-objects.md](known-objects.md).
+
+### 5. Review
+
+The dashboard's Results page filters by disposition and known status. Each candidate
+opens with its diagnostic plot, sky position, Galactic orbit, survey imagery and
+catalogue matches ([dashboard.md](dashboard.md)). Numbers and findings for each run are
+in [run-log.md](run-log.md).
+
 ### Validation on known planets
 
 | Star | Known planet | Recovered | Disposition |
@@ -96,7 +118,8 @@ flagged `likely_eb`:
   needs a task kind and a job. This measures completeness, which any occurrence-rate
   statement needs.
 - **Null tests:** inverted light curves, to calibrate the SNR threshold on real noise.
-- **Known-object cross-match:** TOI / known-planet / known-EB list cross-match for every
-  candidate (ExoFOP has a TOI table).
+- **Period-systematics masking in the search itself.** The known-object check flags
+  the ~13-day pile-up after the fact. Masking those periods (or the momentum-dump
+  times) during the search would let the search find the next-best real signal.
 - **Centroid and pixel-level vetting** of candidates: target pixel files.
 - **Chemistry:** better abundances (APOGEE / GALAH / LAMOST).

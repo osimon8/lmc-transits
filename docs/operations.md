@@ -1,0 +1,242 @@
+# Operations runbook
+
+How to run, extend and look after the system day to day. For *how it works* (jobs,
+tasks, leases, crash recovery, GPU) see [cluster.md](cluster.md); for the science
+pipeline see [track-a.md](track-a.md).
+
+Commands assume the repo at `~/dev/lmc-transits` on orion and `lmc` meaning
+`~/dev/lmc-transits/.venv/bin/lmc`. Any machine with the token can run `lmc` against
+the coordinator with `--coordinator http://100.115.244.62:8770` (or `$LMC_COORDINATOR`).
+
+## Where everything lives
+
+| What | Where |
+|---|---|
+| Code | `~/dev/lmc-transits` (git) |
+| Bulk data (`$LMC_TRANSITS_DATA`) | `/home/owen/fast/astro-scratch/lmc-transits/` |
+| ↳ coordinator state | `cluster/coordinator.sqlite` (jobs, tasks, leases, workers, result rows, annotations, events) |
+| ↳ worker wheels served to other machines | `cluster/dist/<code version>/` |
+| ↳ halo target list and Gaia query caches | `halo/targets.parquet`, `halo/gaia_fast_rvs.parquet`, `halo/gaia_dr2_ids.parquet` |
+| ↳ per-job outputs | `jobs/<job>/results/<task>.parquet` (full per-star rows), `jobs/<job>/files/` (plots), `jobs/<job>/known.parquet`, `jobs/<job>/known_meta.json` |
+| ↳ reference catalogues | `catalogs/` (TOI list, NASA Exoplanet Archive, TESS EBs, cached Gaia/VSX cone searches; `*.meta.json` has retrieval times) |
+| ↳ orion worker's download cache | `cache/` (TESS light curves; safe to delete, re-downloads) |
+| Admin/worker token | `~/.config/lmc-transits/token` (mode 600; never commit it) |
+| Other Linux workers | code + venv in `~/.local/share/lmc-transits/`, cache in `~/.cache/lmc-transits/` |
+| Windows worker | `%LOCALAPPDATA%\lmc-transits\`, token in `%USERPROFILE%\.config\lmc-transits\token` |
+| Logs | `journalctl --user -u lmc-coordinator -f`, `journalctl --user -u lmc-worker -f`; also the dashboard's Activity panel |
+
+## Services on orion
+
+Two systemd *user* units, installed from `deploy/systemd/`:
+
+| Unit | Runs |
+|---|---|
+| `lmc-coordinator` | `lmc coordinator serve` on port 8770: the task queue, API and dashboard |
+| `lmc-worker` | `lmc worker --slots 10 --auto-update`: 10 CPU slots + the RTX 2060 |
+
+```bash
+systemctl --user status lmc-coordinator lmc-worker
+systemctl --user restart lmc-coordinator     # after changing code (workers then update themselves)
+systemctl --user stop lmc-worker             # drains: finishes running tasks first (up to 15 min)
+journalctl --user -u lmc-worker -n 100
+```
+
+They survive logout and reboot only with lingering enabled, a one-time root step:
+`sudo loginctl enable-linger owen`. Check it with `loginctl show-user owen -p Linger`.
+
+Long-running pipeline commands (like `lmc halo run`) are best started as transient
+units so they also survive the session that started them:
+
+```bash
+systemd-run --user --unit=lmc-halo-run --working-directory=$HOME/dev/lmc-transits \
+    --property=Restart=on-failure .venv/bin/lmc halo run
+journalctl --user -u lmc-halo-run -f
+```
+
+## Everyday commands
+
+```bash
+lmc jobs                                  # every job's progress + online workers
+lmc job halo-search-v1 pause|resume|cancel|retry
+lmc halo run                              # Track A end to end; re-run any time, only missing work is added
+lmc halo known                            # (re)run the known-object check on the search results
+lmc halo collect --job halo-search-v1     # all per-star rows -> one parquet file
+lmc node drain|stop|resume|forget <id>    # manage a worker node (below)
+```
+
+Dashboard: <http://100.115.244.62:8770> (tailnet) or <http://orion:8770> (LAN). Reading
+is open to anyone who can reach the port; the buttons need the token (**Set admin
+token**, stored in that browser only). See [dashboard.md](dashboard.md).
+
+## Adding a worker node
+
+Any machine can be a worker. Requirements:
+
+- it is on the tailnet (Tailscale running and logged in to the same account), so
+  `curl http://100.115.244.62:8770/dist/info` works from it;
+- it has the token;
+- it has a few GB of free disk for the download cache (TESS light curves are ~1–3 MB
+  each; a full Track A pass downloads ~114k of them, but each worker only fetches what
+  it processes);
+- for GPU use, an NVIDIA GPU with a driver new enough for CUDA 12 (`nvidia-smi` works).
+  The bootstrap scripts detect this and install the `[gpu]` extra (CuPy).
+
+Nothing is opened on the worker: it only makes outbound HTTP requests to the
+coordinator (and to MAST for TESS data). The code comes from the coordinator, so every
+node runs exactly the coordinator's version.
+
+**Choosing `--slots`.** One slot = one task in its own process, roughly one CPU core and
+≤1 GB RAM for Track A. Default is cores − 1. On machines you also use, leave headroom:
+`--slots 6` on an 8-core laptop. Each GPU gets one extra GPU slot automatically.
+
+### Linux (the laptop)
+
+```bash
+mkdir -p ~/.config/lmc-transits ~/.local/share/lmc-transits
+scp orion:~/.config/lmc-transits/token ~/.config/lmc-transits/token && chmod 600 ~/.config/lmc-transits/token
+curl -fsSL http://100.115.244.62:8770/bootstrap/worker.sh -o ~/.local/share/lmc-transits/worker.sh
+bash ~/.local/share/lmc-transits/worker.sh --slots 6        # first run in the foreground; Ctrl-C drains
+```
+
+When that works, make it a service (starts at login, restarts after crashes and code
+updates):
+
+```bash
+mkdir -p ~/.config/systemd/user
+curl -fsSL http://100.115.244.62:8770/bootstrap/lmc-worker-remote.service -o ~/.config/systemd/user/lmc-worker-remote.service
+# optional: add worker options to ExecStart, e.g. ... worker.sh --slots 6
+systemctl --user daemon-reload && systemctl --user enable --now lmc-worker-remote
+journalctl --user -u lmc-worker-remote -f
+```
+
+For it to run without you logged in, enable lingering on the laptop too
+(`sudo loginctl enable-linger $USER`). On battery, `--exit-when-idle 30` lets it stop
+when there's no work.
+
+### Windows (the desktop)
+
+In PowerShell (Tailscale running):
+
+```powershell
+iwr http://100.115.244.62:8770/bootstrap/worker.ps1 -OutFile $env:USERPROFILE\lmc-worker.ps1
+$env:LMC_TOKEN = "<paste the token from orion>"     # saved to %USERPROFILE%\.config\lmc-transits\token
+powershell -ExecutionPolicy Bypass -File $env:USERPROFILE\lmc-worker.ps1 --slots 10
+```
+
+To start it at login: Task Scheduler → Create Task → Triggers: *At log on* → Actions:
+`powershell.exe` with arguments
+`-ExecutionPolicy Bypass -File %USERPROFILE%\lmc-worker.ps1 --slots 10`. Tick
+*Run whether user is logged on or not* if you want it to run without a session.
+An NVIDIA GPU is used automatically. Windows may ask once to allow Python through the
+firewall; outbound access is all it needs, so you can decline inbound.
+
+### EC2 (rented capacity)
+
+One-time: AWS credentials (`aws configure`, IAM user allowed to run/describe/terminate
+instances and read SSM parameters) and a Tailscale auth key (admin console → Settings →
+Keys → *reusable, ephemeral, pre-approved*) in `~/.config/lmc-transits/tailscale-authkey`
+(`chmod 600`). Then:
+
+```bash
+lmc ec2 launch --count 4 --instance-type c7a.8xlarge --dry-run     # prints the request; no cost
+lmc ec2 launch --count 4 --instance-type c7a.8xlarge               # spot, us-east-1
+lmc ec2 list
+```
+
+Instances join the tailnet, run the same bootstrap script, exit after 20 idle minutes
+(`--idle-minutes`) and then power off, which **terminates** them. A hard shutdown timer
+(`--max-hours`, default 6) caps the cost whatever happens. GPU: add
+`--gpu --instance-type g4dn.xlarge`. For sizing: the first full Track A pass took 58
+CPU-hours (5.9 h on orion alone). Check current spot prices before launching
+(`aws ec2 describe-spot-price-history --instance-types c7a.8xlarge --product-descriptions Linux/UNIX --max-items 5`).
+
+### Several workers on one machine
+
+Give each a distinct `--name` (the worker id is `hostname` or `hostname-name`), e.g.
+a CPU-only and a GPU-only worker: `lmc worker --name cpu --gpu no` and
+`lmc worker --name gpu --slots 0`.
+
+### Checking a new node
+
+It appears on the dashboard's Workers table within seconds, with its slots, GPU, and
+code version. `lmc jobs` lists it too. A **stale** badge means it runs older code than the
+coordinator; with `--auto-update` (all bootstrap scripts) it updates itself after its
+current tasks.
+
+## Removing a worker node
+
+| Goal | Do this | What happens to its work |
+|---|---|---|
+| Pause it for a while | Dashboard **Drain**, or `lmc node drain <id>` | Finishes and uploads its running tasks, then exits with code 3. Service managers leave it stopped (`RestartPreventExitStatus=3`). Start the service (or reboot) to rejoin. |
+| Stop it right now | Dashboard **Stop**, `lmc node stop <id>`, or a second Ctrl-C | Running tasks are released back to the queue immediately; partial work is lost (it is redone elsewhere). |
+| Cancel a drain/stop that hasn't happened yet | Dashboard **Clear**, or `lmc node resume <id>` | |
+| Remove it for good | Drain it, then on that machine: `systemctl --user disable --now lmc-worker-remote` (Linux) or delete the scheduled task (Windows), and optionally delete `~/.local/share/lmc-transits`, `~/.cache/lmc-transits` (Linux) or `%LOCALAPPDATA%\lmc-transits` (Windows). Finally `lmc node forget <id>` on orion. | `forget` only removes it from the Workers list; it refuses while the node is online or still holds tasks. Its finished results stay. |
+| EC2 instance | `lmc ec2 terminate [<instance ids>]` (default: all) | Tasks it held are requeued when their leases expire (10 min). Drain first if you want to keep its in-progress work. |
+| The machine just died | Nothing | Its leases expire after 10 minutes and the tasks are requeued. If it comes back under the same id, its old tasks are requeued at once. |
+
+A worker that loses the coordinator keeps working and holds finished results in its
+outbox until the coordinator is reachable again, so taking orion down for a while
+loses nothing.
+
+## Updating code
+
+1. Change code on orion; run `.venv/bin/pytest`; commit.
+2. `systemctl --user restart lmc-coordinator`. It now serves the new version (a
+   wheel is built per version, under `cluster/dist/`).
+3. Workers notice within ~20 s, finish their current tasks, exit with code 75, and
+   their wrapper (or systemd for orion's worker) reinstalls the new wheel and restarts.
+
+The version is the git commit, plus `-dirty-<hash>` for uncommitted changes, so
+uncommitted edits still roll out but are visibly not a commit. Results record the
+`code_version` of the worker that produced them (`tasks.code_version`); check
+`lmc jobs`/the job page before mixing results from different versions in one analysis.
+
+**Changing search settings means a new job id** (`--job halo-search-v2`). The
+coordinator refuses to add tasks to an existing job with a different config, so a job's
+results always come from one configuration.
+
+## Interruptions
+
+Everything is designed to be stopped at any point and resumed by re-running the same
+command. Details in [cluster.md](cluster.md#picking-up-after-an-interruption). In short:
+re-run `lmc halo run` (it skips finished work); workers and the coordinator restart
+themselves under systemd.
+
+## Backups
+
+Irreplaceable: nothing yet. All inputs are public and re-downloadable, and the outputs
+can be recomputed (~60 CPU-hours for Track A). Worth keeping anyway, because recomputing
+is slow:
+
+```bash
+# consistent copy of the live database (safe while the coordinator runs)
+sqlite3 ~/fast/astro-scratch/lmc-transits/cluster/coordinator.sqlite ".backup '/path/to/backup/coordinator.sqlite'"
+# results, plots, annotations, catalogues (skip the download cache)
+rsync -a --exclude cache/ ~/fast/astro-scratch/lmc-transits/ /path/to/backup/lmc-transits/
+```
+
+The home-network backup setup is described in `~/network/README.md`.
+
+## Rotating the token
+
+```bash
+lmc coordinator init --force && systemctl --user restart lmc-coordinator
+```
+
+Then put the new token on every worker (same path) and in the dashboard
+(**Set admin token**). Workers with the old token get HTTP 401 and keep retrying
+until they have the new one.
+
+## Troubleshooting
+
+| Symptom | Likely cause / fix |
+|---|---|
+| Worker can't connect | `curl http://100.115.244.62:8770/dist/info` from that machine. Fails: Tailscale isn't up there, or the coordinator is down (`systemctl --user status lmc-coordinator`). HTTP 401: wrong token. |
+| Tasks stuck "running" with no worker | The worker died; leases expire after 10 min and the reaper requeues them. Restarting the worker under the same id requeues them at once. |
+| Many failures with MAST/HTTP errors | MAST is slow or down. Tasks retry with backoff (inventory: 6 attempts, search: 4). When MAST is back: `lmc job <id> retry`. |
+| A job won't accept new tasks: "409 job exists with a different config" | Intended: use a new job id for a new config. |
+| Dashboard 3D views / imagery blank | They load three.js and Aladin Lite from jsDelivr: the browser needs internet access. The rest of the dashboard works offline. |
+| Sky page slow to load | It fetches every target (~1.2 MB gzipped for 30k stars) once per visit. |
+| `lmc halo known` slow | First run queries Gaia and VizieR for every star (~10 min). Later runs use the per-star cache in `catalogs/near_*.parquet` and only query new stars. `--refresh` forces fresh downloads. |
+| Disk filling up | The download caches: `du -sh ~/fast/astro-scratch/lmc-transits/cache ~/.cache/lmc-transits`. Safe to delete while workers are stopped. |
+| Worker shows **stale** forever | It was started without `--auto-update` (e.g. by hand). Restart it. |

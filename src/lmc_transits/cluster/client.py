@@ -60,6 +60,9 @@ class Coordinator:
     def post(self, path, retries=3, **kw):
         return self._call("POST", path, retries=retries, **kw)
 
+    def delete(self, path, retries=3, **kw):
+        return self._call("DELETE", path, retries=retries, **kw)
+
     # ---- worker API
     def register(self, worker_id, hostname, info, retries=None):
         return self.post("/api/workers/register", retries=retries,

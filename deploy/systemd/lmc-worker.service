@@ -1,5 +1,5 @@
 # systemd *user* unit for a worker running directly from the repo checkout (orion).
-# Other Linux machines use deploy/linux/worker.sh instead (see docs/cluster.md).
+# Other Linux machines use deploy/linux/worker.sh instead (see docs/operations.md).
 [Unit]
 Description=lmc-transits worker
 After=lmc-coordinator.service network-online.target
@@ -13,6 +13,8 @@ ExecStart=%h/dev/lmc-transits/.venv/bin/lmc worker --slots 10 --auto-update
 KillSignal=SIGTERM
 TimeoutStopSec=900
 Restart=always
+# exit 3 = drained/stopped from the dashboard or `lmc node`: stay down until started again
+RestartPreventExitStatus=3
 RestartSec=10
 
 [Install]

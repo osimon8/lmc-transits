@@ -16,12 +16,24 @@ from .handlers import STAR_EXTRA
 POP_PRIORITY = {"accreted": 2, "unclassified": 1, "in_situ": 0}
 
 
-def job_results(job_id):
-    """All result parquet files of a job, concatenated."""
+def job_results(job_id, columns=None):
+    """All result parquet files of a job, concatenated (read in parallel: a search job has
+    one small file per star)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    import pyarrow.parquet as pq
     files = sorted((config.DATA_DIR / "jobs" / job_id / "results").glob("*.parquet"))
     if not files:
         return pd.DataFrame()
-    return pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
+
+    def read(f):
+        t = pq.read_table(f)
+        if columns:
+            t = t.select([c for c in columns if c in t.column_names])
+        return t.to_pandas()
+    with ThreadPoolExecutor(16) as ex:
+        parts = list(ex.map(read, files))
+    return pd.concat(parts, ignore_index=True)
 
 
 def submit_inventory(coord, job_id="halo-inventory-v2", batch=200, log=print):
@@ -59,7 +71,9 @@ def submit_search(coord, inventory_job="halo-inventory-v2", job_id="halo-search-
     for pop, prio in POP_PRIORITY.items():
         sub = m[m["population"] == pop]
         payloads = []
-        for _, r in sub.sort_values("tic").iterrows():
+        # to_dict("records") keeps each column's dtype; iterrows() can upcast a row to float64,
+        # which silently rounds 19-digit Gaia ids.
+        for r in sub.sort_values("tic").to_dict("records"):
             star = {"tic": int(r["tic"]), "sectors": json.loads(r["sectors"])}
             for k in STAR_EXTRA:
                 if k in r and pd.notna(r[k]):
@@ -85,3 +99,55 @@ def wait_for_job(coord, job_id, poll=30, log=print):
         if left == 0:
             return j
         time.sleep(poll)
+
+
+def fetch_results(coord, job_id, page=5000):
+    """Every result row the coordinator holds for a job (non-noise stars, plus plotted ones)."""
+    rows, offset = [], 0
+    while True:
+        d = coord.get("/api/results", params={"job": job_id, "limit": page, "offset": offset}).json()
+        rows += d["rows"]
+        offset += page
+        if offset >= d["total"]:
+            return rows
+
+
+def known_check(coord, job_id="halo-search-v1", refresh=False, log=print, **cfg):
+    """Run the known-object check (halo/known.py) on a search job and store the results as
+    'known' annotations on the coordinator, plus DATA_DIR/jobs/<job>/known.parquet.
+
+    Runs on the coordinator host (it needs the halo target list and the job's result
+    files). Safe to re-run at any time; each run replaces the previous annotations.
+    """
+    from . import known
+    rows = fetch_results(coord, job_id)
+    if not rows:
+        log(f"{job_id}: no results yet")
+        return None
+    res = pd.DataFrame({"object_id": [r["object_id"] for r in rows],
+                        "source_id": [int(r["extra"]["gaia_dr3"]) if r["extra"].get("gaia_dr3") else None for r in rows],
+                        "period": [r["period"] for r in rows], "disposition": [r["disposition"] for r in rows]})
+    res["source_id"] = res["source_id"].astype("Int64")
+    stars = build_targets(log=log)
+    log(f"{job_id}: reading every star's best period (for period pile-ups)…")
+    allp = job_results(job_id, columns=["period"])["period"].values
+    kc = known.KnownConfig(**cfg)
+    out = known.check(res, stars, allp, kc, refresh=refresh, log=log)
+    ranges = out.attrs["systematic_ranges"]
+    for lo, hi, sig, n in ranges:
+        log(f"  period pile-up: {lo:.3f}-{hi:.3f} d ({n} stars, {sig:.0f} sigma)")
+    payload = [{"object_id": int(o), "status": st, "detail": {"matches": m}}
+               for o, st, m in zip(out["object_id"], out["status"], out["matches"])]
+    for i in range(0, len(payload), 1000):
+        coord.post(f"/api/jobs/{job_id}/annotations", json={"kind": "known", "rows": payload[i:i + 1000]})
+    d = config.DATA_DIR / "jobs" / job_id
+    d.mkdir(parents=True, exist_ok=True)
+    flat = out.assign(matches=out["matches"].map(json.dumps), disposition=res["disposition"].values,
+                      period=res["period"].values)
+    flat.to_parquet(d / "known.parquet")
+    catalogs = {p.stem.replace(".meta", ""): json.loads(p.read_text()) for p in known.CAT_DIR.glob("*.meta.json")}
+    (d / "known_meta.json").write_text(json.dumps({"ran": time.time(), "config": out.attrs["config"],
+                                                  "systematic_ranges": ranges, "catalogs": catalogs}, indent=1))
+    summary = flat.groupby(["disposition", "status"]).size().unstack(fill_value=0)
+    log(summary.to_string())
+    return flat

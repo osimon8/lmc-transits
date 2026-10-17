@@ -10,6 +10,8 @@ ExecStart=/usr/bin/env bash %h/.local/share/lmc-transits/worker.sh
 KillSignal=SIGTERM
 TimeoutStopSec=900
 Restart=always
+# exit 3 = drained/stopped from the dashboard or `lmc node`: stay down until started again
+RestartPreventExitStatus=3
 RestartSec=30
 
 [Install]

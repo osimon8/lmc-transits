@@ -6,12 +6,19 @@
 <title>Transit Search Control</title>
 <link rel="stylesheet" href="/static/style.css">
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }
+</script>
+<script type="module" src="/static/sky.js"></script>
 </head>
 <body>
 <header class="top">
   <div class="brand">Transit Search Control</div>
   <nav>
     <a href="#/" data-nav="overview">Overview</a>
+    <a href="#/sky" data-nav="sky">Sky</a>
     <a href="#/candidates" data-nav="candidates">Results</a>
   </nav>
   <div class="meta">
