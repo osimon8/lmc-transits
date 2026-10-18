@@ -128,3 +128,25 @@ def test_masked_search_flags_secondary_eclipse():
     assert relation({"period": 2.0001, "t0": 60001.0}, m) == "secondary_eclipse"
     assert relation({"period": 1.0, "t0": 60000.3}, m) == "harmonic_x2"
     assert relation({"period": 3.01, "t0": 60000.3}, m) == "independent"     # 3:2-ish resonance is real
+
+
+def _one_dip(secs, tc, depth, dur):
+    return [(s, t, f * np.where(np.abs(t - tc) < dur / 2, 1 - depth, 1.0), e, x) for s, t, f, e, x in secs]
+
+
+def test_single_event_search_finds_one_transit():
+    from lmc_transits.halo.search import BTJD_TO_MJD, search_single
+    rng = np.random.default_rng(3)
+    secs = _one_dip(_sectors(rng), 1566.4, 3e-3, 4 / 24)
+    cfg = TessSearchConfig(mode="single", window_days=1.5)
+    row, _, _ = search_single(1, secs, {"rad": 1.0}, cfg)
+    assert row["disposition"] == "single_event", row
+    assert abs(row["t0"] - (1566.4 + BTJD_TO_MJD)) < 0.1
+    assert 0.08 < row["duration"] < 0.3
+
+
+def test_single_event_search_quiet_star():
+    from lmc_transits.halo.search import search_single
+    rng = np.random.default_rng(4)
+    row, _, _ = search_single(2, _sectors(rng), {"rad": 1.0}, TessSearchConfig(mode="single", window_days=1.5))
+    assert row["disposition"] == "noise", row

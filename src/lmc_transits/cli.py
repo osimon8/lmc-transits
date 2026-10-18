@@ -197,6 +197,14 @@ def cmd_halo_multi(args):
         jobs.submit_multi(_coord(args), args.job, args.inventory, args.out, multi=args.n)
 
 
+def cmd_halo_single(args):
+    from .halo import jobs
+    if args.report:
+        jobs.single_report(args.out)
+    else:
+        jobs.submit_single(_coord(args), args.inventory, args.out)
+
+
 def cmd_halo_calibrate(args):
     from .halo import calibrate
     if args.report:
@@ -391,6 +399,11 @@ def main(argv=None):
     x.add_argument("--n", type=int, default=2, help="further signals to look for per star")
     x.add_argument("--report", action="store_true")
     x.set_defaults(fn=cmd_halo_multi)
+    x = hs.add_parser("single", help="single-transit search (long periods); --report applies the cross-star check")
+    x.add_argument("--inventory", default="halo-inventory-v2")
+    x.add_argument("--out", default="halo-single-v1", help="job id")
+    x.add_argument("--report", action="store_true")
+    x.set_defaults(fn=cmd_halo_single)
     x = hs.add_parser("calibrate", help="run search + vetting on TOIs with known answers (re-run after the inventory); --report")
     x.add_argument("--report", action="store_true", help="error rates of the search and of each vetting test")
     x.add_argument("--vet-job", default="calib-vet-v2", help="vetting job (a new id to re-vet under new rules)")

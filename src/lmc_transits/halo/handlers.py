@@ -11,7 +11,7 @@ import pyarrow as pa
 
 from ..cluster.tasks import TaskResult
 from . import tess
-from .search import TessSearchConfig, diagnostic_png, search, search_masked
+from .search import TessSearchConfig, diagnostic_png, search, search_masked, search_single
 
 STAR_EXTRA = ["source_id", "population", "chem", "gse_kin", "retro_kin", "mh_gspspec", "alphafe_gspspec",
               "v_toomre", "lz", "ecc", "phot_g_mean_mag", "Tmag", "Teff", "rad", "mass", "contratio"]
@@ -67,7 +67,12 @@ def tess_search(payload, ctx):
             sectors.append((int(s["sector"]), t, f, e, float(s["exptime"])))
         t_dl += time.time() - t0
         t0 = time.time()
-        row, lc, res = search_masked(tic, sectors, star, cfg) if star.get("mask") else search(tic, sectors, star, cfg)
+        if cfg.mode == "single":
+            row, lc, res = search_single(tic, sectors, star, cfg)
+        elif star.get("mask"):
+            row, lc, res = search_masked(tic, sectors, star, cfg)
+        else:
+            row, lc, res = search(tic, sectors, star, cfg)
         t_search += time.time() - t0
         extra = {k: star.get(k) for k in STAR_EXTRA if k in star}
         extra["tic"] = tic
@@ -76,7 +81,7 @@ def tess_search(payload, ctx):
         extra["provenances"] = ",".join(sorted({s["provenance"] for s in star["sectors"]}))
         for k in ("rp_rjup", "sde", "n_events", "odd_even_sigma", "sec_snr", "rho_star_implied",
                   "null_snr", "null_period", "null_disposition", "peak_rank", "gap_frac",
-                  "relation", "frac_masked", "n_masked", "signals"):
+                  "relation", "frac_masked", "n_masked", "signals", "bump_snr", "single_events", "t0"):
             if k in row:
                 extra[k] = row[k]
         plot = None

@@ -51,6 +51,12 @@ class TessSearchConfig:
     # up to ``multi`` further signals are found, each masked in turn (see search_masked).
     multi: int = 0
     mask_widths: float = 1.0
+    # "single": skip BLS; look for individual transit-like dips (long periods: 1-2 transits)
+    # with single_events(). Thresholds are in units of the sector's own box-depth scatter.
+    mode: str = ""
+    single_durations_h: tuple = (1.5, 3.0, 6.0, 12.0)
+    single_snr_min: float = 8.0
+    single_bump_ratio: float = 1.5
     vet: dict = field(default_factory=dict)
 
     @classmethod
@@ -227,6 +233,95 @@ def search_masked(tic, sectors, star, cfg: TessSearchConfig):
     row["n_sectors"] = int(df["band"].nunique())
     row["n_masked"] = len(star.get("mask", []))
     return row, lc, res
+
+
+def _box_snr(t, y, w, D, step):
+    """Box depth significance on a grid of centres (one sector, sorted): in-box mean vs a
+    baseline from both sides (D to 2.5 D from the centre). Returns centres, depth, snr, n_in."""
+    cw, cwy = np.r_[0, np.cumsum(w)], np.r_[0, np.cumsum(w * y)]
+    c = np.arange(t[0] + 2.5 * D, t[-1] - 2.5 * D, step)
+    if len(c) == 0:
+        return (np.array([]),) * 4
+
+    def win(a, b):
+        i, j = np.searchsorted(t, a), np.searchsorted(t, b)
+        return cw[j] - cw[i], cwy[j] - cwy[i], j - i
+    wi, yi, ni = win(c - D / 2, c + D / 2)
+    wl, yl, nl = win(c - 2.5 * D, c - D)
+    wr, yr, nr = win(c + D, c + 2.5 * D)
+    cad = np.median(np.diff(t))
+    exp_in, exp_side = D / cad, 1.5 * D / cad
+    ok = (ni >= max(4, 0.6 * exp_in)) & (nl >= 0.4 * exp_side) & (nr >= 0.4 * exp_side)
+    wo, yo = wl + wr, yl + yr
+    with np.errstate(invalid="ignore", divide="ignore"):
+        depth = yo / wo - yi / wi
+        snr = depth / np.sqrt(1 / wi + 1 / wo)
+    snr[~ok] = np.nan
+    return c, depth, snr, ni
+
+
+def single_events(df, cfg: TessSearchConfig, top=5):
+    """Individual transit-like dips (for periods too long for BLS). Per sector and duration,
+    the box SNR is divided by the robust scatter of all box SNRs in that sector (red noise
+    calibrates itself). The same search for brightenings gives a per-star null: a real dip
+    should beat the largest bump by ``single_bump_ratio``."""
+    dips, bump_max = [], 0.0
+    t_all = df["mjd"].values
+    for band, g in df.groupby("band"):
+        t, y, e = g["mjd"].values, g["flux"].values - 1.0, g["flux_err"].values
+        o = np.argsort(t)
+        t, y, e = t[o], y[o], e[o]
+        if len(t) < 100:
+            continue
+        w = 1 / e**2
+        for Dh in cfg.single_durations_h:
+            D = Dh / 24
+            c, depth, snr, ni = _box_snr(t, y, w, D, D / 4)
+            good = np.isfinite(snr)
+            if good.sum() < 30:
+                continue
+            scale = 1.4826 * np.median(np.abs(snr[good] - np.median(snr[good])))
+            if not scale > 0:
+                continue
+            z = (snr - np.median(snr[good])) / scale
+            bump_max = max(bump_max, float(np.nanmax(-z)))
+            for k in np.flatnonzero(z >= cfg.single_snr_min):
+                dips.append({"t": float(c[k]), "duration": float(D), "depth": float(depth[k]), "snr": float(z[k]),
+                             "snr_white": float(snr[k]), "n_in": int(ni[k]), "sector": band})
+    # One event per dip: keep the most significant (centre, duration) within +-1 duration.
+    dips.sort(key=lambda d: -d["snr"])
+    events = []
+    for d in dips:
+        if all(abs(d["t"] - x["t"]) > max(d["duration"], x["duration"]) for x in events):
+            events.append(d)
+    return events[:top], bump_max
+
+
+def search_single(tic, sectors, star, cfg: TessSearchConfig):
+    """Single-event search of one star (cfg.mode == "single")."""
+    df = build_frame(tic, sectors, cfg)
+    if df is None:
+        return {"object_id": int(tic), "disposition": "noise", "flags": "no_usable_data"}, None, None
+    events, bump = single_events(df, cfg)
+    row = {"object_id": int(tic), "n_sectors": int(df["band"].nunique()), "bump_snr": bump,
+           "single_events": [{k: _plain(v) for k, v in ev.items()} for ev in events]}
+    if not events:
+        row.update(disposition="noise", flags="")
+        return row, None, None
+    best = events[0]
+    flags = []
+    if best["snr"] < cfg.single_bump_ratio * bump:
+        flags.append("bumps_as_strong")
+    if len(events) >= 4:
+        flags.append("many_events")          # a noisy star, or a periodic signal BLS handles
+    rp = None
+    rstar = star.get("rad")
+    if rstar is not None and np.isfinite(rstar) and best["depth"] > 0:
+        rp = float(np.sqrt(best["depth"]) * rstar * 9.731)
+    row.update(disposition="single_event" if not flags else "noise", flags=",".join(flags),
+               snr=best["snr"], depth=best["depth"], duration=best["duration"], t0=best["t"],
+               period=None, rp_rjup=rp, n_events=len(events))
+    return row, None, None
 
 
 def inject_box(sectors, period, t0, depth, duration):

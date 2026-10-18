@@ -145,6 +145,63 @@ def multi_report(search_job="halo-search-v2", job_id=None, log=print):
     return res
 
 
+def submit_single(coord, inventory_job="halo-inventory-v2", job_id="halo-single-v1", log=print):
+    """Single-transit search (TessSearchConfig.mode="single"): individual dips, for planets
+    with periods too long for BLS. CPU only, no BLS, so it's cheap. A 1.5-day detrending
+    window keeps dips up to ~12 h."""
+    return submit_search(coord, inventory_job, job_id, {"mode": "single", "window_days": 1.5, "backend": "cpu"},
+                         prefers_gpu=False, description="single-transit search (long periods)", log=log)
+
+
+def single_report(job_id="halo-single-v1", periodic_job="halo-search-v2", min_stars=3, window_d=0.25, log=print):
+    """Single events that survive the cross-star check: a dip seen in >= ``min_stars`` stars
+    within +-window_d days is spacecraft systematics (momentum dumps, scattered light), not a
+    transit. Also drops events explained by the star's periodic BLS signal."""
+    res = job_results(job_id)
+    if res.empty:
+        log("no results yet")
+        return pd.DataFrame()
+    ev = []
+    for r in res.to_dict("records"):
+        evs = r.get("single_events")
+        evs = json.loads(evs) if isinstance(evs, str) else (evs or [])
+        for k, e in enumerate(evs):
+            ev.append({"tic": int(r["tic"]), "rank": k, "disposition": r["disposition"], "flags": r.get("flags") or "",
+                       "bump_snr": r.get("bump_snr"), **e})
+    ev = pd.DataFrame(ev)
+    if ev.empty:
+        log("no single events")
+        return ev
+    # Cross-star coincidences, counted over every star's events (noisy stars included).
+    ev = ev.sort_values("t").reset_index(drop=True)
+    t, tics = ev["t"].values, ev["tic"].values
+    lo, hi = np.searchsorted(t, t - window_d), np.searchsorted(t, t + window_d)
+    ev["n_stars_same_time"] = [len(np.unique(tics[a:b])) for a, b in zip(lo, hi)]
+    best = ev[(ev["rank"] == 0) & (ev["disposition"] == "single_event")].copy()
+    best["systematic"] = best["n_stars_same_time"] >= min_stars
+    per = job_results(periodic_job).drop_duplicates("tic").set_index("tic")
+    def periodic(r):
+        if r["tic"] not in per.index:
+            return False
+        p = per.loc[r["tic"]]
+        if p["disposition"] not in ("candidate", "likely_eb") or not np.isfinite(p["period"]):
+            return False
+        dt = (r["t"] - p["t0"] + 0.5 * p["period"]) % p["period"] - 0.5 * p["period"]
+        return abs(dt) < max(p["duration"], r["duration"])
+    best["periodic"] = best.apply(periodic, axis=1)
+    keep = best[~best["systematic"] & ~best["periodic"]].sort_values("snr", ascending=False)
+    log(f"{job_id}: {len(res)} stars, {len(best)} with a single event; {int(best['systematic'].sum())} at "
+        f"times shared with >= {min_stars} stars (systematics), {int(best['periodic'].sum())} part of a "
+        f"periodic signal; {len(keep)} left")
+    for r in keep.head(30).to_dict("records"):
+        log(f"  TIC {r['tic']}: BTJD {r['t'] - 2457000.0 + 2400000.5:.3f}, {24 * r['duration']:.1f} h, "
+            f"{1e6 * r['depth']:.0f} ppm, SNR {r['snr']:.1f} (largest bump {r['bump_snr']:.1f})")
+    out = config.DATA_DIR / "jobs" / job_id / "single_events.parquet"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    keep.to_parquet(out)
+    return keep
+
+
 def submit_null(coord, real_job="halo-search-v1", job_id=None, mode="invert", inventory_job="halo-inventory-v2",
                 log=print):
     """Null-test twin of a search job: the same stars and the same config, plus ``null=mode``
