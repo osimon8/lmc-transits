@@ -172,7 +172,7 @@ def vet_payloads(inventory_job="calib-inventory-v1", log=print):
     return payloads
 
 
-def submit(coord, log=print):
+def submit(coord, log=print, vet_job=VET_JOB):
     """Inventory, then (re-run once it is done) the v2 search and the vetting at the TOI ephemerides."""
     from .jobs import SEARCH_V2, submit_inventory, submit_search
     cal = build(log=log)
@@ -186,9 +186,9 @@ def submit(coord, log=print):
                   description="v2 search of TOIs with known answers (calibration)", log=log)
     coord.post("/api/jobs/calib-search-v2/action", json={"action": "priority", "priority": 4})
     payloads = [_finite_json(p) for p in vet_payloads(log=log)]
-    r = coord.submit(VET_JOB, "tess_vet", payloads, description="deep vetting of known TOIs at their catalogued ephemerides",
+    r = coord.submit(vet_job, "tess_vet", payloads, description="deep vetting of known TOIs at their catalogued ephemerides",
                      config={"cutout_size": 15, "max_pixel_sectors": 4}, priority=5, max_attempts=4)
-    log(f"{VET_JOB}: {r['submitted']} TOIs ({r['added']} new)")
+    log(f"{vet_job}: {r['submitted']} TOIs ({r['added']} new)")
 
 
 # Tests added in steps 2-3 of the hardening plan; the report also shows verdicts without them.
@@ -255,7 +255,7 @@ def ztf(log=print, workers=6):
     return done
 
 
-def report(coord, log=print, out=None):
+def report(coord, log=print, out=None, vet_job=VET_JOB):
     """Search recall and vetting error rates on the calibration TOIs -> docs/calibration.md."""
     from .jobs import REJECT_ORDER, fetch_results, job_results, null_stats, null_verdict
     from .vet import combine
@@ -278,8 +278,12 @@ def report(coord, log=print, out=None):
                         "found_as": r["disposition"] if k is not None else None})
     rec = pd.DataFrame(rec)
     # vetting
-    rows = fetch_results(coord, VET_JOB)
-    zp = config.DATA_DIR / "jobs" / VET_JOB / "ztf.json"
+    rows = fetch_results(coord, vet_job)
+    # The ZTF check depends only on the TOI ephemeris and position, not on the vetting rules:
+    # reuse an earlier calibration job's when this one has none.
+    zp = config.DATA_DIR / "jobs" / vet_job / "ztf.json"
+    if not zp.exists():
+        zp = next(iter(sorted((config.DATA_DIR / "jobs").glob("calib-vet-*/ztf.json"), reverse=True)), zp)
     ztf_v = json.loads(zp.read_text()) if zp.exists() else {}
     try:
         tab, null_by_tic, ranges, _ = null_stats("halo-search-v2", log=lambda *a: None)
@@ -301,7 +305,7 @@ def report(coord, log=print, out=None):
         row["first_fail"] = next((t for t in REJECT_ORDER if row.get(t) == "fail"), None)
         out_rows.append(row)
     v = pd.DataFrame(out_rows).merge(cal[["source_id", "population", "toi", "fp_kind", "toi_comment"]], on="source_id", how="left")
-    d = config.DATA_DIR / "jobs" / VET_JOB
+    d = config.DATA_DIR / "jobs" / vet_job
     d.mkdir(parents=True, exist_ok=True)
     v.to_parquet(d / "calibration.parquet")
     write_doc(cal, rec, v, out)

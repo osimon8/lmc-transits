@@ -119,18 +119,31 @@ def _local_depth(t, y, e, tc, dur):
     out = (dt > 0.75 * dur) & (dt < 0.75 * dur + max(dur, 0.1))
     if inn.sum() < 2 or out.sum() < 3:
         return np.nan, np.nan, int(inn.sum())
+    # Drop single-point outliers (cosmic rays, scattered-light glitches; 30-min FFI data has
+    # 25% "dips"), judged against the local scatter: a weighted mean let one such point set
+    # an event's depth, and constant injected transits failed the consistency tests
+    # (inject-vet-v2). A real transit is many points at a similar level and survives.
+    scale = max(1.4826 * np.median(np.abs(y[out] - np.median(y[out]))), float(np.median(e[out])))
+    for sel in (inn, out):
+        idx = np.flatnonzero(sel)
+        bad = np.abs(y[idx] - np.median(y[idx])) > 5 * scale
+        if bad.any() and (~bad).sum() >= (2 if sel is inn else 3):
+            sel[idx[bad]] = False
     w = 1 / e**2
     mi, mo = np.sum(w[inn] * y[inn]) / w[inn].sum(), np.sum(w[out] * y[out]) / w[out].sum()
     err = np.sqrt(1 / w[inn].sum() + 1 / w[out].sum())
     return mo - mi, err, int(inn.sum())
 
 
-def red_noise_beta(lc, period, t0, dur, n=80, seed=0):
+def red_noise_beta(lc, period, t0, dur, n=80, seed=0, sector=None):
     """Correlated noise makes the white-noise error of a transit-length box depth too small.
     Measure the same box depth at out-of-transit times; beta = robust scatter of depth/err
     (1 for white noise). Without it, constant injected transits failed the consistency
     tests at chi2/dof 2-4 (inject-vet-v1)."""
     t, y, e = lc["t"], lc["y"], lc["e"]
+    if sector is not None:          # per sector: one bad sector's noise hides in an all-data beta
+        m = lc["sector"] == sector
+        t, y, e = t[m], y[m], e[m]
     rng = np.random.default_rng(seed)
     ph = ((t - t0) / period + 0.5) % 1 - 0.5
     pool = t[np.abs(ph * period) > 2 * dur]
@@ -154,17 +167,21 @@ def red_noise_beta(lc, period, t0, dur, n=80, seed=0):
 def event_table(lc, period, t0, dur):
     t, y, e = lc["t"], lc["y"], lc["e"]
     ep = epochs_in(t, period, t0)
-    beta = red_noise_beta(lc, period, t0, dur)
+    betas = {}
     rows = []
     for n in np.unique(ep[np.abs(t - (t0 + ep * period)) < dur]):
         tc = t0 + n * period
         d, err, nin = _local_depth(t, y, e, tc, dur)
         if not np.isfinite(d):
             continue
+        sector = int(lc["sector"][np.argmin(np.abs(t - tc))])
+        if sector not in betas:
+            betas[sector] = red_noise_beta(lc, period, t0, dur, sector=sector)
+        beta = betas[sector]
         err *= beta
         expected = max(1, int(round(0.8 * dur / np.median(np.diff(t[np.abs(t - tc) < 2]))))) if (np.abs(t - tc) < 2).sum() > 3 else 1
         gap_dist = float(np.min(np.abs(lc["edges"] - tc)))
-        rows.append({"epoch": int(n), "t": float(tc), "sector": int(lc["sector"][np.argmin(np.abs(t - tc))]),
+        rows.append({"epoch": int(n), "t": float(tc), "sector": sector,
                      "depth": float(d), "err": float(err), "snr": float(d / err), "n_in": nin,
                      "coverage": float(min(1.0, nin / expected)), "gap_dist_d": gap_dist, "beta": beta})
     return rows
@@ -196,6 +213,15 @@ def test_events(events, depth, dur):
         return _verdict("events", "fail", f"signal relies on transits next to data gaps: SNR {snr_clean:.1f} "
                         f"from the {int(clean.sum())} clean transits", **nums), mean
     if p < 1e-3 and frac_rms > 0.5:
+        # One noisy sector (scattered light, a poor 30-min FFI sector) can make constant
+        # transits look inconsistent on its own; an EB with changing depths or a signal built
+        # from systematics stays inconsistent without it. Fail only if it survives dropping
+        # the worst sector (inject-vet-v2: most false rejections were one bad sector).
+        worst, rest = _without_worst_sector(events, d, s, w)
+        if worst is not None and not (rest["p"] < 1e-3 and rest["frac"] > 0.5) and rest["snr"] > 0.5 * snr_all:
+            nums.update(worst_sector=worst, p_without_worst=rest["p"], scatter_without_worst=rest["frac"])
+            return _verdict("events", "warn", f"sector {worst} disagrees (chi2 {chi2:.0f} for {dof} dof); the other "
+                            f"sectors are consistent (p={rest['p']:.2g})", **nums), mean
         return _verdict("events", "fail", f"transits inconsistent (chi2 {chi2:.0f} for {dof} dof; depth scatter "
                         f"{100 * frac_rms:.0f}%)", **nums), mean
     # Size threshold as in the search's vetting: at high SNR, percent-level depth differences
@@ -205,6 +231,26 @@ def test_events(events, depth, dur):
                         f"{n_neg} with negative depth", **nums), mean
     return _verdict("events", "pass", f"{len(d)} consistent transits (p={p:.2f}); clean-transit SNR {snr_clean:.1f}",
                     **nums), mean
+
+
+def _without_worst_sector(events, d, s, w):
+    """The sector contributing most to the depth chi2, and the consistency of the rest."""
+    sec = np.array([r["sector"] for r in events])
+    if len(np.unique(sec)) < 3:
+        return None, None
+    mean = np.sum(w * d) / w.sum()
+    contrib = {k: float(np.sum(((d[sec == k] - mean) / s[sec == k]) ** 2)) for k in np.unique(sec)}
+    worst = max(contrib, key=contrib.get)
+    m = sec != worst
+    if m.sum() < 3:
+        return None, None
+    dm, sm, wm = d[m], s[m], w[m]
+    mm = np.sum(wm * dm) / wm.sum()
+    chi2 = float(np.sum(((dm - mm) / sm) ** 2))
+    excess = np.sum(wm * (dm - mm) ** 2) / wm.sum() - len(dm) / wm.sum()
+    return int(worst), {"p": float(stats.chi2.sf(chi2, len(dm) - 1)),
+                        "frac": float(np.sqrt(max(excess, 0)) / abs(mm)) if mm else np.inf,
+                        "snr": float(mm * np.sqrt(wm.sum()))}
 
 
 def test_halves(events):

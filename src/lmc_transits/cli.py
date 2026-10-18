@@ -192,9 +192,9 @@ def cmd_halo_injectvet(args):
 def cmd_halo_calibrate(args):
     from .halo import calibrate
     if args.report:
-        calibrate.report(_coord(args))
+        calibrate.report(_coord(args), vet_job=args.vet_job)
     else:
-        calibrate.submit(_coord(args))
+        calibrate.submit(_coord(args), vet_job=args.vet_job)
 
 
 def cmd_halo_notable(args):
@@ -378,6 +378,7 @@ def main(argv=None):
     x.set_defaults(fn=cmd_halo_injectvet)
     x = hs.add_parser("calibrate", help="run search + vetting on TOIs with known answers (re-run after the inventory); --report")
     x.add_argument("--report", action="store_true", help="error rates of the search and of each vetting test")
+    x.add_argument("--vet-job", default="calib-vet-v2", help="vetting job (a new id to re-vet under new rules)")
     x.set_defaults(fn=cmd_halo_calibrate)
     x = hs.add_parser("notable", help="halo EBs and few-transit events from the EB vetting job -> docs/notable.md")
     x.add_argument("--job", default="halo-search-v1", help="search job")
