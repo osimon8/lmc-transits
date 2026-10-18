@@ -210,6 +210,26 @@ def cmd_halo_refresh(args):
     refresh.refresh(_coord(args), force=args.force)
 
 
+def cmd_halo_gaia_epoch(args):
+    """Gaia epoch-photometry check of a search job's candidates (or chosen TICs)."""
+    import numpy as _np
+    from . import config as _config
+    from .halo.gaia_epoch import check_rows
+    from .halo.jobs import job_results
+    from .halo.search import BTJD_TO_MJD
+    r = job_results(args.job).drop_duplicates("tic")
+    r = r[r["tic"].isin([int(t) for t in args.tics.split(",")])] if args.tics else r[r["disposition"].isin(args.disposition.split(","))]
+    rows = [{"tic": int(x["tic"]), "source_id": int(x["star_source_id"]), "period": float(x["period"]),
+             "t0_btjd": float(x["t0"]) - BTJD_TO_MJD, "duration": float(x["duration"]), "depth": float(x["depth"])}
+            for x in r.to_dict("records") if x.get("star_source_id") is not None and _np.isfinite(x["period"] or _np.nan)]
+    out = _config.DATA_DIR / "jobs" / args.job / f"gaia_epoch_{args.release.replace(' ', '_')}.json"
+    res = check_rows(rows, release=args.release, out=out)
+    for k, v in res.items():
+        if v["verdict"] != "n/a" or args.verbose:
+            print(k, v["verdict"], v["reason"])
+    print(f"{len(res)} checked -> {out}")
+
+
 def cmd_halo_calibrate(args):
     from .halo import calibrate
     if args.report:
@@ -412,6 +432,13 @@ def main(argv=None):
     x = hs.add_parser("refresh", help="new TESS sectors: re-inventory, then search stars that gained data (weekly timer)")
     x.add_argument("--force", action="store_true", help="start a new inventory even if the last was < 6 days ago")
     x.set_defaults(fn=cmd_halo_refresh)
+    x = hs.add_parser("gaia-epoch", help="Gaia epoch photometry at the TESS ephemeris (resolved on-target check; DR4-ready)")
+    x.add_argument("--job", default="halo-search-v2")
+    x.add_argument("--tics", help="comma-separated TICs (default: by disposition)")
+    x.add_argument("--disposition", default="candidate,likely_eb")
+    x.add_argument("--release", default="Gaia DR3", help='"Gaia DR4" once released (2 Dec 2026)')
+    x.add_argument("--verbose", action="store_true")
+    x.set_defaults(fn=cmd_halo_gaia_epoch)
     x = hs.add_parser("calibrate", help="run search + vetting on TOIs with known answers (re-run after the inventory); --report")
     x.add_argument("--report", action="store_true", help="error rates of the search and of each vetting test")
     x.add_argument("--vet-job", default="calib-vet-v2", help="vetting job (a new id to re-vet under new rules)")

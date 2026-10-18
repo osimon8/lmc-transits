@@ -161,3 +161,20 @@ def test_refresh_new_sectors(monkeypatch):
                                                               _json.dumps([{"sector": 7}]), _json.dumps([{"sector": 92}])]})}
     monkeypatch.setattr(refresh, "job_results", lambda job, columns=None: inv[job])
     assert refresh.new_sectors("old", "new") == {1: [92], 3: [92]}
+
+
+def test_gaia_epoch_check():
+    import pandas as _pd
+    from lmc_transits.halo.gaia_epoch import check
+    rng = np.random.default_rng(9)
+    t = np.sort(rng.uniform(-1000, 0, 140))
+    P, t0, dur = 2.3, -500.05, 0.12
+    dt = (t - t0 + 0.5 * P) % P - 0.5 * P
+    t = np.r_[t, t0 + P * np.arange(-40, 40, 9)]          # make sure some epochs fall in transit
+    dt = (t - t0 + 0.5 * P) % P - 0.5 * P
+    f = 1e5 * (1 + rng.normal(0, 1e-3, len(t)))
+    on = f * np.where(np.abs(dt) < dur / 2, 0.98, 1.0)
+    lc = lambda flux: _pd.DataFrame({"t_btjd": t, "flux": flux, "err": np.full(len(t), 100.0)})
+    assert check(lc(on), P, t0, dur, 0.02)["verdict"] == "pass"
+    assert check(lc(f), P, t0, dur, 0.02)["verdict"] == "fail"        # TESS dip not on this star
+    assert check(None, P, t0, dur, 0.02)["verdict"] == "n/a"

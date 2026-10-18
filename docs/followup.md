@@ -110,9 +110,16 @@ Upload the result to ExoFOP.
   SG2/SG4. For our halo stars, a researcher working on Galactic archaeology (accreted halo
   stars, Gaia-Enceladus) may be interested in the host itself; a polite email with the
   plan and the evidence is reasonable.
-- **Gaia DR4 (2 December 2026)** releases epoch radial velocities for bright stars: a free
-  first spectroscopic check for some candidates (step 2 at no cost). We will ingest it
-  when it's out.
+- **Gaia DR4 (expected 2 December 2026)** publishes epoch photometry for every source and
+  epoch radial velocities for bright stars.
+  - *Photometry:* Gaia resolves stars ~0.4" apart, so a dip in the target's own Gaia light
+    curve at the TESS ephemeris settles which star is dimming, with no ground time needed.
+    This is ready: `lmc halo gaia-epoch --release "Gaia DR4"`
+    (`src/lmc_transits/halo/gaia_epoch.py`). On DR3 (variables only) it confirmed 12 of the
+    32 catalogued halo EBs with epoch photometry, rejected none wrongly, and confirmed
+    TOI-324.01 on its target (22.4 ± 3.4 vs 22.6 ppt in TESS). None of our new
+    candidates has DR3 epoch photometry; DR4 will cover them all.
+  - *Radial velocities:* a free first spectroscopic check for the brighter candidates.
 
 ## 4. Keeping track
 
