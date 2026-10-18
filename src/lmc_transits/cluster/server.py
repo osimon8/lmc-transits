@@ -164,6 +164,7 @@ class Submit(BaseModel):
 
 class Action(BaseModel):
     action: str
+    tasks: list[str] | None = None      # for "rerun": ids of finished tasks to run again
 
 
 class Command(BaseModel):
@@ -294,8 +295,10 @@ def _routes(app):
             S.store.set_job_status(job_id, "cancelled")
         elif b.action == "retry":
             return {"requeued": S.store.retry_failed(job_id)}
+        elif b.action == "rerun":
+            return {"requeued": S.store.rerun_tasks(job_id, b.tasks or [])}
         else:
-            raise HTTPException(400, "action must be pause | resume | cancel | retry")
+            raise HTTPException(400, "action must be pause | resume | cancel | retry | rerun")
         return {"ok": True}
 
     @app.post("/api/workers/{worker_id}/command", dependencies=auth)

@@ -29,6 +29,7 @@ null job and is added afterwards by ``halo.jobs.vet_report``.
 from __future__ import annotations
 
 import io
+import time
 from dataclasses import dataclass
 
 import numpy as np
@@ -460,6 +461,51 @@ def locate_source(diff, err, xs, ys, sigma):
     return out, free
 
 
+TESSCUT_PARALLEL = 3   # concurrent TESScut downloads per machine; more and MAST drops connections
+
+
+class TesscutUnavailable(RuntimeError):
+    """TESScut kept failing: the task must fail (and be retried), not record n/a."""
+
+
+def tesscut(coord, size, sector, cache_dir, log=print, attempts=5):
+    """One TESScut cutout (list of HDULists, empty if the sector has none for this position).
+
+    At most TESSCUT_PARALLEL downloads run at once per machine (file locks in the cache
+    directory, shared by all task processes). Network errors are retried with backoff and
+    finally *raised*, so the task fails and is retried later rather than silently losing
+    the sector (which once turned pixel tests into n/a)."""
+    from astroquery.mast import Tesscut
+    from filelock import FileLock, Timeout
+    lockdir = cache_dir / "tesscut" / ".locks"
+    lockdir.mkdir(parents=True, exist_ok=True)
+    locks = [FileLock(str(lockdir / f"slot{i}.lock")) for i in range(TESSCUT_PARALLEL)]
+    for attempt in range(attempts):
+        held = None
+        while held is None:
+            for lk in locks:
+                try:
+                    lk.acquire(timeout=0)
+                    held = lk
+                    break
+                except Timeout:
+                    pass
+            if held is None:
+                time.sleep(1.0)
+        try:
+            return Tesscut.get_cutouts(coordinates=coord, size=size, sector=sector) or []
+        except Exception as e:
+            msg = str(e)
+            if "No data" in msg or "not observed" in msg.lower() or "404" in msg:
+                return []
+            log(f"TESScut sector {sector}: attempt {attempt + 1}/{attempts} failed: {msg[:120]}")
+            if attempt == attempts - 1:
+                raise TesscutUnavailable(f"TESScut unavailable for sector {sector}: {msg[:200]}") from e
+        finally:
+            held.release()
+        time.sleep(min(120, 10 * 2 ** attempt))
+
+
 def pixel_test(tic, ra, dec, gaia_target, neighbours, sector_list, period, t0, dur, depth, cfg: VetTaskConfig, cache_dir, log=print):
     """TESScut difference images for the sectors with the most transits. Returns (verdict,
     figure data per sector)."""
@@ -479,15 +525,10 @@ def pixel_test(tic, ra, dec, gaia_target, neighbours, sector_list, period, t0, d
     for sector in sector_list[:cfg.max_pixel_sectors]:
         path = cache_dir / "tesscut" / f"tic{tic}_s{sector:03d}_{cfg.cutout_size}.fits"
         if not path.exists():
-            from astroquery.mast import Tesscut
-            path.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                hl = Tesscut.get_cutouts(coordinates=coord, size=cfg.cutout_size, sector=sector)
-            except Exception as e:
-                log(f"TESScut sector {sector}: {e}")
-                continue
+            hl = tesscut(coord, cfg.cutout_size, sector, cache_dir, log)
             if not hl:
-                continue
+                continue        # no cutout exists for this sector (e.g. off-chip): genuinely no data
+            path.parent.mkdir(parents=True, exist_ok=True)
             hl[0].writeto(path, overwrite=True)
         with fits.open(path, memmap=False) as h:
             d = h[1].data
@@ -865,6 +906,8 @@ def tess_vet(payload, ctx):
         pv, panels = pixel_test(tic, gaia.get("ra", star.get("ra")), gaia.get("dec", star.get("dec")),
                                 {"source_id": star.get("source_id"), "pmra": gaia.get("pmra"), "pmdec": gaia.get("pmdec"),
                                  "g": g_t}, nb, order, P, t0, dur, depth, cfg, ctx.cache_dir, ctx.log)
+    except TesscutUnavailable:
+        raise
     except Exception as e:
         pv, panels = _verdict("pixels", "n/a", f"pixel analysis failed: {type(e).__name__}: {str(e)[:80]}"), []
     pv = pixel_offset_rule(pixels_vs_lightcurve(pv, events, cand.get("snr")))

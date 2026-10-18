@@ -5,7 +5,7 @@ description = "Search for transiting exoplanet candidates in the Large Magellani
 requires-python = ">=3.12"
 # Core = everything a worker needs. The coordinator adds [server]; GPU workers add [gpu].
 dependencies = ["numpy", "scipy", "astropy", "pandas", "pyarrow", "matplotlib", "numba",
-                "httpx", "psutil", "astroquery", "wotan"]
+                "httpx", "psutil", "astroquery", "wotan", "filelock"]
 
 [project.scripts]
 lmc = "lmc_transits.cli:main"

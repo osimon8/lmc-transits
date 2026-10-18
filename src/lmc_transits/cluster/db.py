@@ -189,6 +189,19 @@ class Store:
             self.event(f"job {job_id}: requeued {n} failed/cancelled tasks", c=c)
         return n
 
+    def rerun_tasks(self, job_id, task_ids):
+        """Requeue finished tasks (e.g. after a transient failure degraded their results).
+        Their results are replaced when they complete again."""
+        with self.tx() as c:
+            n = 0
+            for tid in task_ids:
+                n += c.execute("UPDATE tasks SET status='pending', attempts=0, error=NULL, worker_id=NULL"
+                               " WHERE job_id=? AND id=? AND status IN ('done','failed')", (job_id, tid)).rowcount
+            if n:
+                c.execute("UPDATE jobs SET status='active' WHERE id=? AND status!='active'", (job_id,))
+            self.event(f"job {job_id}: {n} finished tasks requeued to run again", c=c)
+        return n
+
     def job_config(self, job_id):
         r = self.query("SELECT config FROM jobs WHERE id=?", (job_id,))
         return json.loads(r[0]["config"]) if r else None

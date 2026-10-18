@@ -38,6 +38,18 @@ def test_claim_complete_and_duplicate(tmp_path):
     assert not s.complete(t[0]["id"], "w2", None, {}, [], 1.0, "v")   # duplicate ignored
 
 
+def test_rerun_requeues_done_tasks(tmp_path):
+    st = Store(tmp_path / "c.sqlite")
+    st.register_worker("w1", "h", {})
+    st.submit("j", "sleep", [{"i": 0}, {"i": 1}])
+    got = st.claim("w1", ["sleep"], 2, 0, 60)
+    for t in got:
+        st.complete(t["id"], "w1", None, {}, [{"object_id": 1}], 0.1, "v1")
+    assert st.rerun_tasks("j", [got[0]["id"]]) == 1
+    again = st.claim("w1", ["sleep"], 2, 0, 60)
+    assert [t["id"] for t in again] == [got[0]["id"]]
+
+
 def test_fail_retries_then_fails(tmp_path):
     s = Store(tmp_path / "c.sqlite")
     s.submit("j", "sleep", [{"i": 1}], max_attempts=2)
