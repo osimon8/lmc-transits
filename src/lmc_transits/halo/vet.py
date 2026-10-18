@@ -125,20 +125,48 @@ def _local_depth(t, y, e, tc, dur):
     return mo - mi, err, int(inn.sum())
 
 
+def red_noise_beta(lc, period, t0, dur, n=80, seed=0):
+    """Correlated noise makes the white-noise error of a transit-length box depth too small.
+    Measure the same box depth at out-of-transit times; beta = robust scatter of depth/err
+    (1 for white noise). Without it, constant injected transits failed the consistency
+    tests at chi2/dof 2-4 (inject-vet-v1)."""
+    t, y, e = lc["t"], lc["y"], lc["e"]
+    rng = np.random.default_rng(seed)
+    ph = ((t - t0) / period + 0.5) % 1 - 0.5
+    pool = t[np.abs(ph * period) > 2 * dur]
+    if len(pool) < 50:
+        return 1.0
+    z = []
+    for tc in rng.choice(pool, size=min(n * 3, len(pool)), replace=False):
+        if np.abs(((tc - t0) / period + 0.5) % 1 - 0.5) * period < 2.5 * dur:
+            continue
+        d, err, _ = _local_depth(t, y, e, tc, dur)
+        if np.isfinite(d) and err > 0:
+            z.append(d / err)
+        if len(z) >= n:
+            break
+    if len(z) < 20:
+        return 1.0
+    z = np.asarray(z)
+    return float(np.clip(1.4826 * np.median(np.abs(z - np.median(z))), 1.0, 5.0))
+
+
 def event_table(lc, period, t0, dur):
     t, y, e = lc["t"], lc["y"], lc["e"]
     ep = epochs_in(t, period, t0)
+    beta = red_noise_beta(lc, period, t0, dur)
     rows = []
     for n in np.unique(ep[np.abs(t - (t0 + ep * period)) < dur]):
         tc = t0 + n * period
         d, err, nin = _local_depth(t, y, e, tc, dur)
         if not np.isfinite(d):
             continue
+        err *= beta
         expected = max(1, int(round(0.8 * dur / np.median(np.diff(t[np.abs(t - tc) < 2]))))) if (np.abs(t - tc) < 2).sum() > 3 else 1
         gap_dist = float(np.min(np.abs(lc["edges"] - tc)))
         rows.append({"epoch": int(n), "t": float(tc), "sector": int(lc["sector"][np.argmin(np.abs(t - tc))]),
                      "depth": float(d), "err": float(err), "snr": float(d / err), "n_in": nin,
-                     "coverage": float(min(1.0, nin / expected)), "gap_dist_d": gap_dist})
+                     "coverage": float(min(1.0, nin / expected)), "gap_dist_d": gap_dist, "beta": beta})
     return rows
 
 
@@ -1279,10 +1307,14 @@ def test_physics(fit, rstar, mstar, depth, dilution, period):
         return _verdict("physics", "n/a", "no stellar mass/radius to compare with", **nums)
     rho_star = 1.41 * mstar / rstar**3
     ratio = fit["rho_fit"] / rho_star
+    # The light curves (SPOC/TESS-SPOC PDCSAP, TGLC) are already corrected for neighbours'
+    # light, so the fitted Rp/R* is the radius; dividing by our neighbour-model dilution
+    # again double-counted it (injected 1 R_J planets came out "3 R_J stars", inject-vet-v1).
+    # The neighbour-model value is kept as an upper bound, for information.
     dil = dilution if dilution and np.isfinite(dilution) and dilution > 0 else 1.0
-    p_true = fit["p"] / np.sqrt(dil)
-    rp_rj = p_true * rstar * 9.731
-    nums.update(rho_star=rho_star, rho_ratio=ratio, rp_rjup_undiluted=rp_rj, dilution=dil)
+    rp_rj = fit["p"] * rstar * 9.731
+    nums.update(rho_star=rho_star, rho_ratio=ratio, rp_rjup=rp_rj, rp_rjup_undiluted=rp_rj,
+                rp_rjup_if_diluted=rp_rj / np.sqrt(dil), dilution=dil)
     sig = fit["rho_fit_err"] / rho_star if np.isfinite(fit["rho_fit_err"]) else np.inf
     reasons, verdict = [], "pass"
     if fit["b"] + fit["p"] > 1.0 and fit["p"] > 0.2:
@@ -1290,7 +1322,7 @@ def test_physics(fit, rstar, mstar, depth, dilution, period):
         reasons.append(f"grazing (b + Rp/R* = {fit['b'] + fit['p']:.2f})")
     if rp_rj > 2.2 and fit["p_err"] < 0.3 * fit["p"]:
         verdict = "fail"
-        reasons.append(f"companion {rp_rj:.1f} R_J after correcting for dilution: a star, not a planet")
+        reasons.append(f"companion {rp_rj:.1f} R_J: a star, not a planet")
     if (ratio < 0.1 or ratio > 10) and abs(np.log(ratio)) > 2 * sig / max(ratio, 1e-9) + 1e-9 and sig < 0.5 * max(ratio, 1):
         verdict = "fail"
         reasons.append(f"the transit implies a star {ratio:.2g}x as dense as this one (from the fit: {fit['rho_fit']:.2g} g/cc; "
@@ -1301,7 +1333,7 @@ def test_physics(fit, rstar, mstar, depth, dilution, period):
         reasons.append(f"implied stellar density {ratio:.2g}x the star's (eccentric orbit or blend)")
     if verdict == "pass":
         reasons.append(f"consistent: density ratio {ratio:.2g}, Rp/R* {fit['p']:.3f}, b {fit['b']:.2f}, "
-                       f"Rp {rp_rj:.2f} R_J after dilution")
+                       f"Rp {rp_rj:.2f} R_J")
     return _verdict("physics", verdict, "; ".join(reasons), **nums)
 
 
