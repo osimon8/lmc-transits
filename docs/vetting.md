@@ -155,6 +155,46 @@ Current numbers are in [candidates.md](candidates.md), and the history is in
 
   Commit it after each regeneration, so git keeps the history of the list.
 
+## By-products
+
+Rejected candidates are not wasted. The vetting usually says *where* a signal really
+comes from, and those stars are real variables, some of them uncatalogued. Two reports
+collect them.
+
+**[byproducts.md](byproducts.md)** (`lmc halo byproducts`, `halo/byproducts.py`) covers
+the stars behind rejected signals:
+1. **Collect** every star named as the true source of a candidate's signal. The ZTF test
+   names a neighbour that dips by the expected depth (strong evidence). The pixel test
+   names the Gaia star its difference-image fit prefers (good to ~10″; it can only choose
+   among Gaia stars).
+2. **Catalogue check at the source's own position** (5″): VSX, ASAS-SN, ZTF periodic
+   variables, both TESS EB catalogues, TESS short-period variables, Gaia DR3 variability
+   classes and EBs, and SIMBAD. The known-object check only looked around the *target*,
+   and only for matching periods.
+3. **ZTF validation** of the source where it's north of dec −31°:
+   - is the eclipse in its own ZTF light curve at the TESS period;
+   - do alternate eclipses differ (true period 2P);
+   - is there a secondary eclipse.
+
+**[notable.md](notable.md)** (`lmc halo vet --vet-job halo-search-v1-ebvet-v1 --disposition
+likely_eb,insufficient_events --status new,known_host,known_eb`, `lmc halo ztf
+--disposition likely_eb,insufficient_events …`, then `lmc halo notable`;
+`halo/notable.py`) covers signals on the halo stars themselves. The search classified
+thousands of signals there as likely EBs, and a few dozen as having too few transits to
+search properly; most are in no catalogue. They go through the same deep vetting and ZTF
+check, which decides:
+- **location:** on the halo star, on a neighbour, or undetermined;
+- **reality:** consistent eclipses, not tied to data gaps;
+- **the true period.**
+
+The catalogued halo EBs (`known_eb`) are vetted as controls.
+
+An eclipsing binary on a halo star that no catalogue lists is a small discovery in its
+own right. Halo binaries probe how old, metal-poor and partly accreted stars form in
+pairs, and detached ones can give masses and radii without stellar models. New variables
+are reported to the AAVSO's VSX, which takes submissions from amateurs with the
+supporting data.
+
 ## Stage 5: what this project cannot do
 
 A candidate that passes everything here is a *vetted candidate*, not a planet. The

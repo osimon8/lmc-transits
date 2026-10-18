@@ -196,9 +196,9 @@ def ztf_test(target, neighbours, P, t0_mjd, dur, depth_tess, g_target, compariso
     return _verdict("ztf", "n/a", f"ZTF not sensitive enough to tell ({t_txt}); no neighbour dips", **nums)
 
 
-def ztf_check(search_job="halo-search-v1", statuses=None, workers=6, log=print):
-    """Run the ZTF test for the search job's candidates (those vetted in vetting.parquet),
-    writing jobs/<search_job>/ztf.json; vet_report picks it up."""
+def ztf_check(search_job="halo-search-v1", statuses=None, workers=6, log=print, dispositions=("candidate",), out_name="ztf.json"):
+    """Run the ZTF test for the search job's results with these dispositions (default the
+    candidates), writing jobs/<search_job>/<out_name> (ztf.json is what vet_report reads)."""
     from concurrent.futures import ThreadPoolExecutor
 
     from .gaia import build_targets
@@ -206,14 +206,14 @@ def ztf_check(search_job="halo-search-v1", statuses=None, workers=6, log=print):
     from .search import BTJD_TO_MJD  # noqa: F401  (t0 in the job results is already MJD)
     d = config.DATA_DIR / "jobs" / search_job
     kn = pd.read_parquet(d / "known.parquet")
-    kn = kn[kn["disposition"] == "candidate"]
+    kn = kn[kn["disposition"].isin(dispositions)]
     if statuses:
         kn = kn[kn["status"].isin(statuses)]
     full = job_results(search_job, columns=["object_id", "period", "t0", "duration", "depth"]).drop_duplicates("object_id")
     c = kn[["object_id", "source_id", "status"]].merge(full, on="object_id")
     targets = build_targets(log=lambda *a: None).set_index("source_id")
     nb = pd.read_parquet(config.DATA_DIR / "catalogs" / "near_gaia_all_r160.parquet")
-    path = d / "ztf.json"
+    path = d / out_name
     done = json.loads(path.read_text()) if path.exists() else {}
 
     def one(r):
