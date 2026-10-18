@@ -260,8 +260,14 @@ def null_stats(real_job="halo-search-v1", null_job=None, log=print):
     meta = json.loads((config.DATA_DIR / "jobs" / real_job / "known_meta.json").read_text())
     ranges = [tuple(r[:2]) for r in meta["systematic_ranges"]]
     cols = ["object_id", "snr", "period", "disposition"]
-    real = job_results(real_job, columns=cols).drop_duplicates("object_id")
+    real = job_results(real_job, columns=cols + ["null_snr", "null_period", "null_disposition"]).drop_duplicates("object_id")
     null = job_results(null_job, columns=cols).drop_duplicates("object_id")
+    if null.empty and "null_snr" in real:
+        # v2 searches run the inverted search in the same task (with_null): use those columns.
+        log(f"null test: using {real_job}'s built-in per-star null search")
+        null = real[["object_id", "null_snr", "null_period", "null_disposition"]].rename(
+            columns={"null_snr": "snr", "null_period": "period", "null_disposition": "disposition"})
+    real = real[cols]
     common = set(real["object_id"]) & set(null["object_id"])
     real, null = real[real["object_id"].isin(common)], null[null["object_id"].isin(common)]
     log(f"null test: {len(common)} stars searched in both jobs")
