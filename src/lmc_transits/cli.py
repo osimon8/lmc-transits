@@ -163,6 +163,14 @@ def cmd_halo_inject(args):
         submit_inject(_coord(args), args.job, stars_per_population=args.stars, planets_per_star=args.planets)
 
 
+def cmd_halo_calibrate(args):
+    from .halo import calibrate
+    if args.report:
+        calibrate.report(_coord(args))
+    else:
+        calibrate.submit(_coord(args))
+
+
 def cmd_halo_notable(args):
     from .halo.notable import build
     build(_coord(args), args.job, args.vet_job)
@@ -327,6 +335,9 @@ def main(argv=None):
     x.add_argument("--planets", type=int, default=4, help="synthetic planets per star")
     x.add_argument("--report", action="store_true")
     x.set_defaults(fn=cmd_halo_inject)
+    x = hs.add_parser("calibrate", help="run search + vetting on TOIs with known answers (re-run after the inventory); --report")
+    x.add_argument("--report", action="store_true", help="error rates of the search and of each vetting test")
+    x.set_defaults(fn=cmd_halo_calibrate)
     x = hs.add_parser("notable", help="halo EBs and few-transit events from the EB vetting job -> docs/notable.md")
     x.add_argument("--job", default="halo-search-v1", help="search job")
     x.add_argument("--vet-job", help="default <job>-ebvet-v1")

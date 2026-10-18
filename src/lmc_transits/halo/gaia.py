@@ -261,11 +261,12 @@ def all_targets(log=print):
     sample (halo/expand.py), when built: every star
     any Track A job may refer to, with the same columns. Use this for joins on source_id."""
     t = build_targets(log=log)
-    for extra in ("control_targets.parquet", "expanded_targets.parquet"):
+    for extra in ("control_targets.parquet", "expanded_targets.parquet", "calib_targets.parquet"):
         f = HALO_DIR / extra
         if f.exists():
             c = pd.read_parquet(f)
-            t = pd.concat([t, c[[col for col in c.columns if col in t.columns or col in ("matched_to", "v_tan")]]],
+            t = pd.concat([t, c[[col for col in c.columns if col in t.columns or col in ("matched_to", "v_tan")
+                                 or col.startswith("toi")]]],
                           ignore_index=True)
     t["source_id"] = t["source_id"].astype("int64")
     t["dr2_source_id"] = t["dr2_source_id"].astype("Int64")
