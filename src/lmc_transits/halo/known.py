@@ -326,6 +326,24 @@ def gaia_star_info(sids, refresh=False, log=print):
     return cached_neighbours("gaia_star", sids, np.zeros(len(sids)), np.zeros(len(sids)), 0, fetch, refresh, log)
 
 
+def gaia_flame(sids, refresh=False, log=print):
+    """Gaia DR3 astrophysical parameters per star (cached): FLAME radius and mass (from
+    Gaia luminosity and temperature, better than TIC values for metal-poor stars, which the
+    TIC treats as roughly solar), GSP-Phot temperature, gravity and metallicity."""
+    q = ("SELECT source_id, radius_flame, mass_flame, lum_flame, age_flame, teff_gspphot, logg_gspphot, mh_gspphot "
+         "FROM gaiadr3.astrophysical_parameters WHERE source_id IN ({ids})")
+
+    def fetch(ix):
+        ids = np.asarray(sids, dtype=np.int64)[ix]
+        log(f"  Gaia DR3 FLAME parameters for {len(ids)} stars…")
+        df = _gaia_by_ids(q, ids, log)
+        if not len(df):
+            return pd.DataFrame(columns=["sid"])
+        df["sid"] = df["source_id"].astype("int64")
+        return df.drop(columns="source_id")
+    return cached_neighbours("gaia_flame", sids, np.zeros(len(sids)), np.zeros(len(sids)), 0, fetch, refresh, log)
+
+
 def simbad_info(sids, refresh=False, log=print):
     """SIMBAD for our own stars (by Gaia DR3 identifier): the object type, and any planets
     or planet candidates SIMBAD lists as its children (from the literature)."""

@@ -139,6 +139,8 @@ def vet_payloads(inventory_job="calib-inventory-v1", log=print):
     nb = known.gaia_neighbours(sids, cal.loc[sids, "ra"].values, cal.loc[sids, "dec"].values, 160.0, log=log)
     info = known.gaia_star_info(sids, log=log)
     src = info[info["item"] == "source"].drop_duplicates("sid").set_index("sid")
+    flame = known.gaia_flame(sids, log=log).drop_duplicates("sid").set_index("sid")
+    src = src.join(flame, how="outer", rsuffix="_ap")
     payloads = []
     for r in m.to_dict("records"):
         sid = int(r["source_id"])
@@ -181,14 +183,14 @@ def submit(coord, log=print):
     submit_search(coord, "calib-inventory-v1", "calib-search-v2", SEARCH_V2,
                   description="v2 search of TOIs with known answers (calibration)", log=log)
     coord.post("/api/jobs/calib-search-v2/action", json={"action": "priority", "priority": 4})
-    payloads = vet_payloads(log=log)
+    payloads = [_finite_json(p) for p in vet_payloads(log=log)]
     r = coord.submit("calib-vet-v1", "tess_vet", payloads, description="deep vetting of known TOIs at their catalogued ephemerides",
                      config={"cutout_size": 15, "max_pixel_sectors": 4}, priority=5, max_attempts=4)
     log(f"calib-vet-v1: {r['submitted']} TOIs ({r['added']} new)")
 
 
-# Tests added in step 2 of the hardening plan; the report also shows verdicts without them.
-NEW_TESTS = ("products", "detrending")
+# Tests added in steps 2-3 of the hardening plan; the report also shows verdicts without them.
+NEW_TESTS = ("products", "detrending", "physics", "timing")
 
 FP_KINDS = [  # (label, regex over the TFOP comment), first match wins
     ("nearby EB / off-target", r"NEB|nearby|neighbo|off.?target|centroid|offset|contaminat|blend"),
@@ -371,3 +373,16 @@ def write_doc(cal, rec, v, out=None):
     path = Path(out) if out else Path(__file__).resolve().parents[3] / "docs" / "calibration.md"
     path.write_text("\n".join(L) + "\n")
     return path
+
+
+def _finite_json(x):
+    """NaN/inf -> None, recursively (JSON has no NaN; e.g. stars without proper motions)."""
+    if isinstance(x, dict):
+        return {k: _finite_json(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_finite_json(v) for v in x]
+    if isinstance(x, (float, np.floating)):
+        return float(x) if np.isfinite(x) else None
+    if isinstance(x, np.integer):
+        return int(x)
+    return x

@@ -130,3 +130,33 @@ def test_pixels_pointing_at_a_close_neighbour_warn():
           "best_is_target": False, "dchi2_target_minus_best": 156.0, "best_source": "9", "best_sep_arcsec": 4.6, "best_g": 15.1}
     assert vet.pixel_offset_rule(pv)["verdict"] == "warn"
     assert vet.pixel_offset_rule(dict(pv, dchi2_target_minus_best=5.0))["verdict"] == "pass"
+
+
+def test_transit_model_and_density_fit():
+    assert vet.occulted_flux([0.0], 0.1, 0, 0)[0] == pytest.approx(0.99, abs=1e-4)
+    rng = np.random.default_rng(0)
+    t = np.arange(0, 27, 10 / 1440)
+    P, t0 = 3.0, 1.0
+    y = vet.transit_model(t, t0, P, 0.1, 10.0, 0.3, 0.4, 0.25) - 1 + rng.normal(0, 5e-4, len(t))
+    fit = vet.fit_transit({"t": t, "y": y, "e": np.full(len(t), 5e-4)}, P, t0, 0.1)
+    rho_true = 3 * np.pi * 10.0**3 / (6.674e-8 * (P * 86400) ** 2)
+    assert fit["p"] == pytest.approx(0.1, rel=0.05)
+    assert fit["rho_fit"] == pytest.approx(rho_true, rel=0.3)
+    # a Sun-like star with that density passes; a star 30x less dense (a giant) fails
+    assert vet.test_physics(fit, 1.0, rho_true / 1.41, 0.01, 1.0, P)["verdict"] == "pass"
+    assert vet.test_physics(fit, 3.0, 0.9 * 27 * rho_true / 1.41 / 30, 0.01, 1.0, P)["verdict"] == "fail"
+
+
+def test_timing_catches_wandering_transits():
+    rng = np.random.default_rng(0)
+    t = np.arange(0, 27, 10 / 1440)
+    P, t0 = 3.0, 1.0
+    clean = vet.transit_model(t, t0, P, 0.1, 10.0, 0.3) - 1 + rng.normal(0, 5e-4, len(t))
+    assert vet.test_timing({"t": t, "y": clean, "e": np.full(len(t), 5e-4)}, P, t0, 0.1)["verdict"] == "pass"
+    y = np.zeros_like(t)
+    for n in range(9):
+        tc = t0 + n * P + rng.uniform(-0.05, 0.05)
+        m = np.abs(t - tc) < P / 2
+        y[m] += vet.transit_model(t[m], tc, P, 0.1, 10.0, 0.3) - 1
+    y += rng.normal(0, 5e-4, len(t))
+    assert vet.test_timing({"t": t, "y": y, "e": np.full(len(t), 5e-4)}, P, t0, 0.1)["verdict"] == "fail"

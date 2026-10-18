@@ -191,6 +191,8 @@ def vet_payloads(search_job="halo-search-v1", inventory_job="halo-inventory-v2",
     if gaia_info:
         info = known.gaia_star_info(sids, log=log)
         src = info[info["item"] == "source"].drop_duplicates("sid").set_index("sid")
+        flame = known.gaia_flame(sids, log=log).drop_duplicates("sid").set_index("sid")
+        src = src.join(flame, how="outer", rsuffix="_ap")
     else:
         src = pd.DataFrame()
     payloads = []
@@ -234,7 +236,8 @@ def submit_vet(coord, search_job="halo-search-v1", job_id=None, inventory_job="h
     positives, contaminated) are the controls that show whether each test works.
     """
     job_id = job_id or f"{search_job}-vet-v2"
-    payloads = vet_payloads(search_job, inventory_job, statuses, dispositions, log=log)
+    from .calibrate import _finite_json
+    payloads = [_finite_json(p) for p in vet_payloads(search_job, inventory_job, statuses, dispositions, log=log)]
     what = "candidates" if tuple(dispositions) == ("candidate",) else "/".join(dispositions) + " signals"
     res = coord.submit(job_id, "tess_vet", payloads, description=f"deep vetting of {search_job} {what}",
                        config={"cutout_size": 15, "max_pixel_sectors": 4}, priority=3, max_attempts=4)

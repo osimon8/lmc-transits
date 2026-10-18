@@ -1035,6 +1035,21 @@ def tess_vet(payload, ctx):
     g_t = gaia.get("g")
     nt = neighbour_test(nb, g_t if g_t is not None else 12.0, depth, star.get("contratio"), cfg)
     tests.append(gaia_rv_test(gaia, P, star.get("mass")))
+    if lc is not None:
+        # Stellar radius/mass: Gaia FLAME where available (metal-poor stars), else the TIC's.
+        def fin(x):
+            return x is not None and isinstance(x, (int, float)) and np.isfinite(x) and x > 0
+        rstar = gaia.get("radius_flame") if fin(gaia.get("radius_flame")) else star.get("rad")
+        mstar = gaia.get("mass_flame") if fin(gaia.get("mass_flame")) else star.get("mass")
+        teff = star.get("Teff") if fin(star.get("Teff")) else gaia.get("teff_gspphot")
+        try:
+            fit = fit_transit(lc, P, t0, dur, teff)
+        except Exception:
+            fit = None
+        phys = test_physics(fit, rstar if fin(rstar) else None, mstar if fin(mstar) else None, depth, nt.get("dilution"), P)
+        phys["stellar_params"] = "Gaia FLAME" if fin(gaia.get("radius_flame")) else "TIC"
+        tests.append(phys)
+        tests.append(test_timing(lc, P, t0, dur))
     # Difference images for the sectors with the most transits.
     counts = {}
     for r in events:
@@ -1084,3 +1099,179 @@ def _finite(x):
         return bool(x)
     return x
 
+
+
+# ---------------------------------------------------------------- transit physics (step 3)
+
+def occulted_flux(z, p, u1=0.4, u2=0.25, nr=300):
+    """Relative flux of a quadratically limb-darkened star occulted by a dark disk of radius
+    p (stellar radii) at projected separation z, by direct integration over the stellar
+    disk in annuli (accurate to ~1e-4 for nr=300; avoids a compiled dependency)."""
+    z = np.atleast_1d(np.asarray(z, float))
+    r = (np.arange(nr) + 0.5) / nr                          # annulus mid-radii
+    dr = 1.0 / nr
+    mu = np.sqrt(1 - r**2)
+    I = 1 - u1 * (1 - mu) - u2 * (1 - mu) ** 2
+    total = np.sum(I * 2 * np.pi * r * dr)
+    zz = z[:, None]
+    # arc length of the annulus r inside the occulting disk
+    with np.errstate(invalid="ignore", divide="ignore"):
+        c = (r[None, :] ** 2 + zz**2 - p**2) / (2 * r[None, :] * np.maximum(zz, 1e-12))
+    ang = np.where(zz <= np.abs(p - r[None, :]),
+                   np.where(p > r[None, :], np.pi, 0.0),       # annulus fully inside / outside
+                   np.arccos(np.clip(c, -1, 1)))
+    ang = np.where(zz >= p + r[None, :], 0.0, ang)
+    blocked = np.sum(I[None, :] * 2 * ang * r[None, :] * dr, axis=1)
+    return 1 - blocked / total
+
+
+def transit_model(t, t0, period, p, a, b, u1=0.4, u2=0.25):
+    """Circular-orbit transit light curve (relative flux) at times t."""
+    ph = 2 * np.pi * (((t - t0) / period + 0.5) % 1.0 - 0.5)
+    inc = np.arccos(np.clip(b / a, -1, 1))
+    x = a * np.sin(ph)
+    y = a * np.cos(ph) * np.cos(inc)
+    z = np.hypot(x, y)
+    z = np.where(np.cos(ph) > 0, z, 10.0)                    # behind the star: no transit
+    out = np.ones_like(t)
+    near = z < 1 + p
+    if near.any():
+        out[near] = occulted_flux(z[near], p, u1, u2)
+    return out
+
+
+def limb_darkening(teff, logg=4.4):
+    """Rough quadratic TESS-band limb darkening by temperature (Claret 2017 trend for dwarfs)."""
+    if teff is None or not np.isfinite(teff):
+        return 0.40, 0.25
+    t = np.clip(teff, 3500, 7000)
+    u1 = float(np.interp(t, [3500, 4500, 5500, 6500, 7000], [0.20, 0.42, 0.40, 0.30, 0.26]))
+    u2 = float(np.interp(t, [3500, 4500, 5500, 6500, 7000], [0.40, 0.25, 0.22, 0.27, 0.29]))
+    return u1, u2
+
+
+def fit_transit(lc, period, t0, dur, teff=None):
+    """Least-squares limb-darkened fit near transit. Returns dict with p (Rp/R*), a (a/R*), b,
+    t0, their errors, chi2 and the stellar density implied by the transit (g/cm^3)."""
+    x = (lc["t"] - t0 + 0.5 * period) % period - 0.5 * period
+    z = np.abs(x) < 3 * dur
+    t, y, e = lc["t"][z], lc["y"][z], lc["e"][z]
+    if len(t) < 30:
+        return None
+    u1, u2 = limb_darkening(teff)
+    depth0 = max(-np.median(y[np.abs(x[z]) < 0.3 * dur]), 1e-4)
+    p0 = np.sqrt(depth0)
+    a0 = max(period / (np.pi * dur) * np.sqrt((1 + p0) ** 2 - 0.25), 1.5)
+
+    def resid(q):
+        tt0, p, la, b, off = q
+        return (y - (transit_model(t, tt0, period, p, np.exp(la), b, u1, u2) - 1 + off)) / e
+    lo = [t0 - 0.5 * dur, 0.003, np.log(1.05), 0.0, -0.01]
+    hi = [t0 + 0.5 * dur, 0.9, np.log(300.0), 1.5, 0.01]
+    best = None
+    for b0 in (0.1, 0.5, 0.85):
+        q0 = [t0, min(p0, 0.85), np.log(a0), b0, 0.0]
+        try:
+            r = optimize.least_squares(resid, q0, bounds=(lo, hi), x_scale=[dur / 10, 0.01, 0.1, 0.1, 1e-4])
+        except Exception:
+            continue
+        if best is None or r.cost < best.cost:
+            best = r
+    if best is None:
+        return None
+    J = best.jac
+    try:
+        cov = np.linalg.pinv(J.T @ J) * max(2 * best.cost / max(len(t) - 5, 1), 1.0)
+        err = np.sqrt(np.abs(np.diag(cov)))
+    except Exception:
+        err = np.full(5, np.nan)
+    tt0, p, la, b, _ = best.x
+    a = float(np.exp(la))
+    G = 6.674e-8
+    rho = 3 * np.pi * a**3 / (G * (period * 86400) ** 2)       # g/cm^3, circular orbit
+    rho_err = rho * 3 * err[2]
+    return {"p": float(p), "p_err": float(err[1]), "a": a, "a_err": float(a * err[2]), "b": float(b), "b_err": float(err[3]),
+            "t0": float(tt0), "rho_fit": float(rho), "rho_fit_err": float(rho_err), "u1": u1, "u2": u2,
+            "chi2": float(2 * best.cost), "n": int(len(t))}
+
+
+def test_physics(fit, rstar, mstar, depth, dilution, period):
+    """Transit model vs the star: stellar density from the transit shape vs from the star's
+    mass and radius (circular orbits; eccentric ones shift it by factors of ~3 at most for
+    e < 0.5), Rp/R*, and the planet radius corrected for neighbours' diluting light."""
+    if fit is None:
+        return _verdict("physics", "n/a", "transit model fit failed")
+    nums = dict(fit)
+    if not (rstar and mstar and np.isfinite(rstar) and np.isfinite(mstar)):
+        return _verdict("physics", "n/a", "no stellar mass/radius to compare with", **nums)
+    rho_star = 1.41 * mstar / rstar**3
+    ratio = fit["rho_fit"] / rho_star
+    dil = dilution if dilution and np.isfinite(dilution) and dilution > 0 else 1.0
+    p_true = fit["p"] / np.sqrt(dil)
+    rp_rj = p_true * rstar * 9.731
+    nums.update(rho_star=rho_star, rho_ratio=ratio, rp_rjup_undiluted=rp_rj, dilution=dil)
+    sig = fit["rho_fit_err"] / rho_star if np.isfinite(fit["rho_fit_err"]) else np.inf
+    reasons, verdict = [], "pass"
+    if fit["b"] + fit["p"] > 1.0 and fit["p"] > 0.2:
+        verdict = "warn"
+        reasons.append(f"grazing (b + Rp/R* = {fit['b'] + fit['p']:.2f})")
+    if rp_rj > 2.2 and fit["p_err"] < 0.3 * fit["p"]:
+        verdict = "fail"
+        reasons.append(f"companion {rp_rj:.1f} R_J after correcting for dilution: a star, not a planet")
+    if (ratio < 0.1 or ratio > 10) and abs(np.log(ratio)) > 2 * sig / max(ratio, 1e-9) + 1e-9 and sig < 0.5 * max(ratio, 1):
+        verdict = "fail"
+        reasons.append(f"the transit implies a star {ratio:.2g}x as dense as this one (from the fit: {fit['rho_fit']:.2g} g/cc; "
+                       f"star: {rho_star:.2g}): the eclipse is not on this star, or not a planet")
+    elif ratio < 0.33 or ratio > 3:
+        if verdict == "pass":
+            verdict = "warn"
+        reasons.append(f"implied stellar density {ratio:.2g}x the star's (eccentric orbit or blend)")
+    if verdict == "pass":
+        reasons.append(f"consistent: density ratio {ratio:.2g}, Rp/R* {fit['p']:.3f}, b {fit['b']:.2f}, "
+                       f"Rp {rp_rj:.2f} R_J after dilution")
+    return _verdict("physics", verdict, "; ".join(reasons), **nums)
+
+
+def test_timing(lc, period, t0, dur):
+    """Transit times: fit each transit's mid-time (grid search of a box) and compare with
+    the linear ephemeris. Real planets keep time (TTVs of minutes); noise and systematics
+    stitched into a 'period' scatter by a good fraction of the duration."""
+    t, y, e = lc["t"], lc["y"], lc["e"]
+    ep = epochs_in(t, period, t0)
+    oc, err = [], []
+    shifts = np.linspace(-0.6 * dur, 0.6 * dur, 49)
+    for n in np.unique(ep):
+        tc = t0 + n * period
+        m = np.abs(t - tc) < 2 * dur
+        if m.sum() < 10:
+            continue
+        tt, yy, ww = t[m], y[m], 1 / e[m] ** 2
+        snr = []
+        for s in shifts:
+            inn = np.abs(tt - tc - s) < dur / 2
+            if inn.sum() < 2 or (~inn).sum() < 3:
+                snr.append(-np.inf)
+                continue
+            d = np.sum(ww[~inn] * yy[~inn]) / ww[~inn].sum() - np.sum(ww[inn] * yy[inn]) / ww[inn].sum()
+            snr.append(d / np.sqrt(1 / ww[inn].sum() + 1 / ww[~inn].sum()))
+        snr = np.array(snr)
+        k = int(np.argmax(snr))
+        if snr[k] < 4:
+            continue
+        # A box's best shift wanders within a flat-topped SNR plateau, so its timing error is
+        # floored at a few grid steps rather than taken from the SNR alone.
+        oc.append(shifts[k])
+        err.append(max(dur / (2 * snr[k]), 3 * (shifts[1] - shifts[0])))
+    if len(oc) < 3:
+        return _verdict("timing", "n/a", "fewer than 3 individually detected transits")
+    oc, err = np.array(oc), np.array(err)
+    chi2 = float(np.sum((oc - np.average(oc, weights=1 / err**2)) ** 2 / err**2))
+    dof = len(oc) - 1
+    rms = float(np.std(oc))
+    nums = dict(n_transits=len(oc), oc_rms_min=rms * 1440, chi2=chi2, dof=dof)
+    if rms > 0.25 * dur and stats.chi2.sf(chi2, dof) < 1e-3:
+        return _verdict("timing", "fail", f"transit times scatter by {rms * 1440:.0f} min ({100 * rms / dur:.0f}% of the duration): "
+                        "not a strictly periodic transit", **nums)
+    if rms > 0.15 * dur and stats.chi2.sf(chi2, dof) < 1e-3:
+        return _verdict("timing", "warn", f"timing variations ({rms * 1440:.0f} min rms, {100 * rms / dur:.0f}% of the duration)", **nums)
+    return _verdict("timing", "pass", f"{len(oc)} transits on schedule ({rms * 1440:.0f} min rms)", **nums)
