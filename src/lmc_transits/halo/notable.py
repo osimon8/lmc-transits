@@ -109,8 +109,11 @@ def build(coord, search_job="halo-search-v1", vet_job=None, log=print):
     d = config.DATA_DIR / "jobs" / search_job
     rows = fetch_results(coord, vet_job)
     log(f"{vet_job}: {len(rows)} vetted signals")
-    zp = d / "ztf_ebs.json"
-    ztf = json.loads(zp.read_text()) if zp.exists() else {}
+    ztf = {}
+    for name in ("ztf_ebs.json", "ztf_notable.json"):     # the full run, and priority checks of the notable ones
+        zp = d / name
+        if zp.exists():
+            ztf.update(json.loads(zp.read_text()))
     cols = ["object_id", "disposition", "flags", "period", "t0", "duration", "depth", "snr", "depth_odd", "depth_even",
             "odd_even_sigma", "sec_snr", "sec_depth", "ellip_snr", "ellip_amp", "n_events", "max_event_frac",
             "star_rad", "star_Teff", "star_Tmag", "star_population", "star_mh_gspspec", "star_alphafe_gspspec",

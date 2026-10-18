@@ -196,7 +196,8 @@ def ztf_test(target, neighbours, P, t0_mjd, dur, depth_tess, g_target, compariso
     return _verdict("ztf", "n/a", f"ZTF not sensitive enough to tell ({t_txt}); no neighbour dips", **nums)
 
 
-def ztf_check(search_job="halo-search-v1", statuses=None, workers=6, log=print, dispositions=("candidate",), out_name="ztf.json"):
+def ztf_check(search_job="halo-search-v1", statuses=None, workers=6, log=print, dispositions=("candidate",), out_name="ztf.json",
+              tics=None):
     """Run the ZTF test for the search job's results with these dispositions (default the
     candidates), writing jobs/<search_job>/<out_name> (ztf.json is what vet_report reads)."""
     from concurrent.futures import ThreadPoolExecutor
@@ -211,6 +212,8 @@ def ztf_check(search_job="halo-search-v1", statuses=None, workers=6, log=print, 
         kn = kn[kn["status"].isin(statuses)]
     full = job_results(search_job, columns=["object_id", "period", "t0", "duration", "depth"]).drop_duplicates("object_id")
     c = kn[["object_id", "source_id", "status"]].merge(full, on="object_id")
+    if tics is not None:
+        c = c[c["object_id"].isin(set(tics))]
     targets = all_targets(log=lambda *a: None).set_index("source_id")
     nb = pd.read_parquet(config.DATA_DIR / "catalogs" / "near_gaia_all_r160.parquet")
     path = d / out_name
