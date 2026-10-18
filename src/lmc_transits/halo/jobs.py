@@ -325,6 +325,8 @@ def vet_report(coord, search_job="halo-search-v1", vet_job=None, null_job=None, 
         log(f"null test unavailable: {e}")
         tab = None
     kn = pd.read_parquet(config.DATA_DIR / "jobs" / search_job / "known.parquet").set_index("object_id")
+    zp = config.DATA_DIR / "jobs" / search_job / "ztf.json"
+    ztf = json.loads(zp.read_text()) if zp.exists() else {}
     out, ann = [], []
     for r in rows:
         rep = r["extra"]["report"]
@@ -338,6 +340,9 @@ def vet_report(coord, search_job="halo-search-v1", vet_job=None, null_job=None, 
             if nb is not None and new is not pix and nb["verdict"] == "warn" and "the pixel test decides" in nb["reason"]:
                 tests = [dict(nb, verdict="pass", reason=nb["reason"].rsplit(", but it was", 1)[0]
                               + ": it puts the source elsewhere (see pixels)") if t is nb else t for t in tests]
+        z = ztf.get(str(int(r["object_id"])))
+        if z is not None:
+            tests.append(z)
         if tab is not None:
             tests.append(null_verdict(r["snr"], r["period"], int(r["object_id"]), tab, null_by_tic, ranges))
         verdict = combine(tests)
@@ -364,7 +369,7 @@ def vet_report(coord, search_job="halo-search-v1", vet_job=None, null_job=None, 
 
 # Order in which a failed test is reported as *the* reason a candidate was rejected: the
 # most decisive evidence first (the dip is on another star), then the light curve itself.
-REJECT_ORDER = ["pixels", "aperture", "centroid", "gaia_rv", "events", "halves", "null", "shape", "neighbours"]
+REJECT_ORDER = ["ztf", "pixels", "aperture", "centroid", "gaia_rv", "events", "halves", "null", "shape", "neighbours"]
 EXPLAINED = {"known_planet": "already a confirmed planet", "toi": "already a TOI", "known_fp": "already a TOI false positive",
              "known_pc": "already a candidate elsewhere (CTOI / published list)", "known_eb": "catalogued eclipsing binary",
              "contaminated": "neighbour with the same period", "known_binary": "catalogued binary",

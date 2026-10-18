@@ -289,13 +289,13 @@ function vetPill(v) {
 const VET_TEST = {
   events: "Individual transits", halves: "First vs second half", shape: "Transit shape", aperture: "Aperture size (QLP)",
   centroid: "Centroid shift (SPOC)", pixels: "Difference image (TESScut)", neighbours: "Neighbours that could mimic it",
-  gaia_rv: "Gaia binarity", null: "Null test (inverted light curves)",
+  gaia_rv: "Gaia binarity", null: "Null test (inverted light curves)", ztf: "ZTF (ground-based, 1″ pixels)",
 };
 
 function vetPane(r) {
   const vd = r.vet_detail;
   if (!vd) return '<div class="empty">Not vetted yet. Run <span class="mono">lmc halo vet</span> and <span class="mono">lmc halo vet-report</span> (docs/vetting.md).</div>';
-  const nums = (t) => Object.entries(t).filter(([k]) => !["test", "verdict", "reason", "can_mimic", "sectors"].includes(k))
+  const nums = (t) => Object.entries(t).filter(([k]) => !["test", "verdict", "reason", "can_mimic", "sectors", "stars"].includes(k))
     .map(([k, v]) => `${esc(k)}=${esc(typeof v === "number" ? (Math.abs(v) >= 100 || Number.isInteger(v) ? Math.round(v) : v.toPrecision(3)) : v)}`).join(" · ");
   const rows = vd.tests.map((t) => `<tr><td>${esc(VET_TEST[t.test] || t.test)}</td><td>${vetPill(t.verdict)}</td>
     <td>${esc(t.reason)}<div class="muted mono" style="font-size:11px">${nums(t)}</div></td></tr>`).join("");

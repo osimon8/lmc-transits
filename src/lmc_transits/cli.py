@@ -135,6 +135,11 @@ def cmd_halo_vet_report(args):
     vet_report(_coord(args), args.job, args.vet_job, args.null_job)
 
 
+def cmd_halo_ztf(args):
+    from .halo.ground import ztf_check
+    ztf_check(args.job)
+
+
 def cmd_halo_ledger(args):
     from .halo.jobs import ledger
     ledger(args.job, args.out)
@@ -263,6 +268,9 @@ def main(argv=None):
     x.add_argument("--vet-job", help="default <job>-vet-v2")
     x.add_argument("--null-job", help="default <job>-null-invert")
     x.set_defaults(fn=cmd_halo_vet_report)
+    x = hs.add_parser("ztf", help="ground-based check: ZTF light curves of each candidate and its neighbours")
+    x.add_argument("--job", default="halo-search-v1", help="search job")
+    x.set_defaults(fn=cmd_halo_ztf)
     x = hs.add_parser("ledger", help="write docs/candidates.md: the refinement funnel, rejections and shortlist")
     x.add_argument("--job", default="halo-search-v1", help="search job")
     x.add_argument("--out", help="default docs/candidates.md")
