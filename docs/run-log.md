@@ -10,6 +10,72 @@ numbers remain reproducible.
 
 ---
 
+## 2026-10-18 night: non-planet findings, broadened search started
+
+**By-products** (`lmc halo byproducts` → [byproducts.md](byproducts.md)). 202 rejected
+signals were traced to a specific neighbouring star (pixel test, ZTF, or both).
+- **19** of those stars are already catalogued at exactly our period (VSX, Gaia DR3 EBs,
+  ASAS-SN, ZTF). That independently confirms the pixel test points at the right star.
+- **21** are catalogued variables without a matching period.
+- **162** are in no catalogue. **10** of them are confirmed independently as eclipsing
+  binaries in their own ZTF light curves (3–27% eclipses), e.g. Gaia DR3
+  902190526573373184, the neighbour of TIC 165795980 (6.8%, P = 3.984 d). The rest rest
+  on the pixel test alone.
+
+**Halo eclipsing binaries** (`halo-search-v1-ebvet-v1`: deep vetting of 1,113 signals the
+search called likely EBs or too-few-transit events, statuses new/known_host/known_eb; then
+`lmc halo notable` → [notable.md](notable.md)).
+- **Controls:** 35 of 47 catalogued halo EBs are placed on the target, 9 on a neighbour
+  (some of those may be catalogue misattributions), 3 undetermined.
+- **Uncatalogued likely-EB signals:** 1,019 vetted.
+  - 848 come from a neighbour.
+  - 29 sit on the halo star itself, of which **18 are consistent: new halo EBs**. That
+    includes detached systems on accreted stars, e.g. TIC 104062113 (23% eclipses, 15.36
+    d) and TIC 54194614 (6.5%, 4.7 d), and a very metal-poor one, TIC 129767319 ([M/H] =
+    −1.76, 37.2 d).
+- **Few-transit events:** 2 on the target and consistent: TIC 278664654 (26.6%, a
+  long-period EB) and TIC 172227956 (accreted; two 5%-deep, 2-hour dips).
+- **Rule changes**, made while checking the results:
+  - eclipse-depth consistency is judged within odd and even eclipses separately (an EB
+    found at half its period alternates primary and secondary);
+  - contact/ellipsoidal binaries (duration / period > 0.08) are judged on the halves test
+    only, since their brightness varies continuously and a box "eclipse depth" means
+    nothing for them.
+
+**Operational problems found and fixed tonight:**
+- **TESScut dropped connections** with 11 tasks downloading at once, and the pixel test
+  then quietly reported n/a.
+  - Now at most 3 TESScut downloads per machine, with retries; a persistent failure
+    fails the task, which is then retried later.
+  - 74 tasks (22 candidate vettings, 52 EB vettings) had fewer pixel sectors than they
+    should have. They were re-run with the new `rerun` job action.
+- **The Windows desktop's GPU** could not compile the search kernel (CuPy needs CUDA
+  headers, and the desktop has only the driver), so 12 GPU tasks failed.
+  - The GPU extra is now `cupy-cuda12x[ctk]`, which brings the compiler pieces via pip.
+  - Workers test-compile the kernel before offering a GPU slot.
+  - The desktop's RTX 3080 Ti then joined.
+- **orion's worker stalled.** Any uncommitted edit made its code version "dirty", so it
+  drained and restarted over and over. It now runs an installed copy of the coordinator's
+  wheel, like every other worker.
+- **The Gaia archive's async service** returned HTTP 500 all night. Queries now go to its
+  synchronous endpoint first, in small slices. Flag columns are kept as strings: parsed
+  as numbers, the 41-digit GSP-Spec flags overflowed.
+- A centroid-test crash on a sector without centroid data.
+
+**Broadened search, started** ([scaling.md](scaling.md)):
+- **Search v2** (built-in null, gap-aware peak choice):
+  - `halo-search-v2` is running on the 20,961 halo stars.
+  - `control-search-v2` follows on the disc control samples.
+- **Disc control samples:** 20,948 thin-disc and 20,948 thick-disc stars, each matched to a
+  searched halo star. Medians: G 13.41 / 13.41 / 13.39, BP−RP 0.867 / 0.867 / 0.906,
+  |ecliptic latitude| 31.0° / 30.9° / 31.8° (halo / thin / thick). Inventory:
+  `control-inventory-v1`.
+- **Injection-recovery** (`inject-v2`, 2,000 stars per population × 4 planets): submitted
+  after the control inventory.
+- **Expanded halo sample:** tangential velocity > 200 km/s, G < 16, ~150k stars. The Gaia
+  query (2,000 slices) is running; TGLC light curves are supported for the faint ones.
+- **Downloads** now come from the AWS open-data bucket first (1.75× faster from home).
+
 ## 2026-10-18 early: null test complete, ZTF check, final vetting report
 
 **Jobs:**
