@@ -15,27 +15,52 @@ lmc halo known [--job halo-search-v1] [--refresh] [--radius 150] [--period-tol 0
 ```
 
 It runs on the coordinator host (it needs the halo target list and the job's per-star
-files), takes ~10 minutes the first time (remote cone searches), and seconds after
-that (cached). It is safe to re-run any time, e.g. after more results come in or after
+files). The first run takes about 20–30 minutes (remote cone searches, and per-star Gaia
+and SIMBAD queries for ~4,000 stars); later runs take about a minute (cached). It is safe to re-run any time, e.g. after more results come in or after
 `--refresh` pulls newer catalogues; each run replaces the previous annotations. `lmc
 halo run` runs it automatically at the end.
 
 ## Catalogues
 
+The code's own list is `known.catalog_list()`. Retrieval dates are in
+`catalogs/*.meta.json` and in each run's `known_meta.json`.
+
+**Planets and planet candidates**
+
 | Catalogue | What it gives | Access | Matched by |
 |---|---|---|---|
-| **ExoFOP TOI list** | every TESS Object of Interest: TIC, period, epoch, depth, TFOPWG disposition (PC, APC, CP, KP, FP, FA) | full CSV download | TIC id (same star); position (neighbours) |
-| **NASA Exoplanet Archive** `pscomppars` | confirmed planets: host TIC and Gaia DR3 ids, period | TAP, full table | TIC id or Gaia DR3 id |
-| **TESS Eclipsing Binaries** (Prša et al. 2022, ApJS 258, 16; VizieR J/ApJS/258/16) | 4,584 EBs from 2-min TESS data, with periods and morphology | VizieR, full table | TIC id; position |
-| **Gaia DR3 eclipsing binaries** (`gaiadr3.vari_eclipsing_binary`, Mowlavi et al. 2023) | 2.2M EB candidates to G ≈ 20, period = 1/frequency | Gaia archive cross-match job: upload our positions, join within the radius | Gaia source id; position |
-| **AAVSO VSX** (VizieR B/vsx/vsx; 10.3M entries in the 2026-10-05 version) | variable stars of all types, with periods where known | VizieR multi-cone query | position |
+| **ExoFOP TOI list** | every TESS Object of Interest: TIC, period, epoch, depth, TFOPWG disposition (PC, APC, CP, KP, FP, FA) | full CSV | TIC id; position |
+| **ExoFOP CTOI list** | Community TOIs: candidates submitted by teams outside the TESS project (Planet Hunters TESS, independent pipelines, amateurs), with dispositions and promotions to TOI | full CSV | TIC id; position |
+| **NASA Exoplanet Archive** `pscomppars` | confirmed planets, with host TIC and Gaia DR3 ids | TAP, full table | TIC or Gaia DR3 id |
+| **Kepler KOIs** (`cumulative`) and **K2 candidates** (`k2pandc`) | Kepler/K2 candidates and dispositions; halo stars on the ecliptic can have K2 data | Archive TAP | position |
+| **Published TESS candidate lists**: Montalto+2020 DIAmante (J/MNRAS/498/1726), Olmschenk+2021 (J/AJ/161/273), Cacciapuoti+2022 PHT Triple-9 (J/MNRAS/513/102), Melton+2024 DTARPS-S (J/AJ/167/203, incl. the Galactic-plane list) | independent searches of TESS full-frame images, many never submitted to ExoFOP | VizieR, full tables | TIC id; position |
+| **Gaia DR3 transit candidates** (`vari_planetary_transit`, 214 sources; the corrected 2023 table) | transits found in Gaia photometry | Gaia archive | Gaia id; position |
+| **SIMBAD** | planets and planet candidates attached to the star in the literature (object types Pl, Pl?) | SIMBAD TAP, by Gaia DR3 identifier | Gaia DR3 id |
 
-The first three are downloaded whole into `DATA_DIR/catalogs/`. The last two are
-queried around our stars only and cached per star (`catalogs/near_*.parquet`). Each
-download records its retrieval time in `catalogs/*.meta.json`. Every run writes
-`jobs/<job>/known_meta.json` with the config, the catalogue retrieval times and the
-period pile-ups it found, so a result can always be traced to the catalogue versions
-it was checked against.
+**Eclipsing binaries, binaries and variables**
+
+| Catalogue | What it gives | Access | Matched by |
+|---|---|---|---|
+| **TESS EBs** (Prša+2022, J/ApJS/258/16) | 4,584 EBs from 2-min data, with periods and morphology | VizieR | TIC id; position |
+| **TESS Ten Thousand** (Kostov+2025, J/ApJS/279/50) | 10,001 EBs from full-frame images (7,936 new + 2,065 known), so it also covers stars without 2-min data | VizieR | TIC id; position |
+| **Gaia DR3 eclipsing binaries** (`vari_eclipsing_binary`, Mowlavi+2023) | 2.2M EB candidates to G ≈ 20, period = 1/frequency | Gaia archive upload cross-match | Gaia id; cone |
+| **Gaia DR3 non-single-star orbits** (`nss_two_body_orbit`) | spectroscopic, astrometric and eclipsing orbits, with periods | Gaia archive, by source id | Gaia id |
+| **Gaia DR3 variability classification** (`vari_classifier_result`) | best variability class (ECL, SOLAR_LIKE, RS, DSCT…) and score | Gaia archive, by source id | Gaia id |
+| **SIMBAD** object type | EB*, SB*, ** (double star), and variable-star types | SIMBAD TAP | Gaia DR3 id |
+| **AAVSO VSX** (B/vsx/vsx) | variable stars of all types (VSX type "EP" = exoplanet transit, treated as a candidate) | VizieR cone | position |
+| **ASAS-SN variables** (II/366) | ~690k variables with periods and types | VizieR cone | position |
+| **ZTF periodic variables** (Chen+2020, J/ApJS/249/18) | 780k periodic variables (north of δ ≈ −30°) | VizieR cone | position |
+| **TESS short-period variables** (Olmschenk+2024, J/AJ/168/83) | 14,156 short-period variables in TESS full-frame images | VizieR | TIC id; position |
+
+Whole tables are downloaded into `DATA_DIR/catalogs/`. Cone searches and per-star Gaia and
+SIMBAD queries run only for our stars and are cached per star
+(`catalogs/near_*.parquet`), so a re-run only queries stars it hasn't seen.
+
+**Not checked (yet):**
+- **SPOC TCEs** (threshold crossing events that never became TOIs). Most of our
+  candidates have QLP data only, so few would have TCEs.
+- **WASP / KELT / HATNet** candidate lists that aren't on VizieR.
+- **Pixel-level data of neighbours.** Stage 4 of [vetting.md](vetting.md) covers that.
 
 ## Matching rules
 
@@ -46,9 +71,9 @@ same-star match would miss the fastest stars. Gaia-to-Gaia matching uses 2016.0 
 sides.
 
 **Same star:**
-- by id where the catalogue has one (TIC for TOI/TESS-EB/Archive, Gaia DR3 for the
-  Archive and Gaia EBs);
-- otherwise within 5″ (`same_star_arcsec`), for VSX.
+- by id where the catalogue has one: TIC for the TESS catalogues and lists, Gaia DR3 for
+  the Archive, Gaia tables and SIMBAD;
+- otherwise within 5″ (`same_star_arcsec`): VSX, ASAS-SN, ZTF, Kepler/K2.
 
 **Neighbours:** catalogue objects within 150″ (`radius_arcsec`, about 7 TESS pixels of
 21″). TESS photometric apertures are a few pixels across and the point-spread function
@@ -85,22 +110,33 @@ numbers.
 
 ## Status values
 
+Each catalogue entry is classed by **kind**:
+- planet (confirmed);
+- toi (TOI still under study);
+- pc (candidate elsewhere);
+- fp (false positive);
+- eb;
+- binary;
+- variable.
+
 Each result gets exactly one status. The first rule that applies wins:
 
 | Status | Meaning | What to do with it |
 |---|---|---|
-| `known_planet` | same star hosts a confirmed planet (Archive, or TOI dispositioned CP/KP) at our period | a recovery: validates the pipeline; not a discovery |
-| `known_fp` | same star is a TOI at our period that TFOP dispositioned FP (false positive) or FA (false alarm) | already ruled out by others |
+| `known_planet` | same star hosts a confirmed planet (Archive, or TOI/CTOI dispositioned CP/KP) at our period | a recovery: validates the pipeline; not a discovery |
+| `known_fp` | same star has a TOI, CTOI, KOI or published-list entry at our period dispositioned false positive (FP, FA, pFP) | already ruled out by others |
 | `toi` | same star is a TOI at our period, still a planet candidate | already known; check ExoFOP for follow-up status |
-| `known_eb` | same star is in an eclipsing-binary catalogue (any period) | almost certainly not a planet |
-| `contaminated` | a neighbour within 150″ has a matching period | signal very likely comes from the neighbour |
-| `known_host` | same star hosts a planet/TOI, but at a *different* period | **interesting**: possibly an additional planet in a known system |
+| `known_pc` | same star is listed as a planet candidate at our period outside the TOI process: CTOI, published list, Gaia, KOI/K2, VSX "EP" | found before by someone else; check its status |
+| `known_eb` | same star is in an EB catalogue or classed ECL/EB (any period), or has a Gaia orbit at our period | almost certainly not a planet |
+| `contaminated` | a neighbour within 150″ has a matching period (any kind) | signal very likely comes from the neighbour |
+| `known_host` | same star hosts a planet, TOI or candidate, but at a *different* period (or a SIMBAD planet with no period) | **interesting**: possibly an additional planet in a known system |
+| `known_binary` | same star has a Gaia orbit or SIMBAD binary type (SB*, **) at another period | a planet is possible, but expect blends and dilution. SIMBAD also calls some planet hosts SB* because of the planet's RV orbit (e.g. WASP-18) |
 | `known_variable` | same star is a catalogued non-eclipsing variable | inspect; variability can mimic or hide transits |
 | `systematic` | period inside a pile-up of the job's period distribution | very likely instrumental |
-| `new` | none of the above | genuinely uncatalogued; goes on to the next vetting steps |
+| `new` | none of the above | genuinely uncatalogued; goes on to the null test and deep vetting |
 
 `new` does **not** mean "planet". It means no catalogue explains the signal. A `new`
-candidate still has to pass the steps listed under *What comes after* below.
+candidate still has to pass the null test and deep vetting ([vetting.md](vetting.md)).
 
 ## Output
 
@@ -115,15 +151,15 @@ candidate still has to pass the steps listed under *What comes after* below.
 
 ## Limitations
 
-- **Catalogue completeness.** VSX and Gaia EBs are incomplete, especially for faint
-  neighbours, long periods and low-amplitude systems. TESS-EB covers only 2-min targets.
+- **Catalogue completeness.** Variable and EB catalogues are incomplete, especially for
+  faint neighbours, long periods and low-amplitude systems.
   `new` is only as good as the catalogues.
 - **No epoch matching.** Two unrelated objects with the same period (to 0.3%) are rare
   but possible. Conversely, a contaminating EB with an uncatalogued period is invisible
-  to this check. Pixel-level centroid analysis catches those and is the next step.
+  to this check. The pixel-level tests in [vetting.md](vetting.md) catch those.
 - **Uncatalogued neighbours.** Most contamination in TESS comes from stars nobody has
-  catalogued as variable. Only pixel-level analysis (difference images, centroid shifts)
-  catches it.
+  catalogued as variable. Only pixel-level analysis (difference images, centroid shifts;
+  [vetting.md](vetting.md)) catches it.
 - **Pile-up detection needs many stars.** It is skipped for jobs with fewer than 200
   periods, and a narrow artefact affecting few stars can slip under the 5σ threshold.
 - **Positions of moving stars in TOI/TESS-EB tables.** These are J2000 catalogue
@@ -132,14 +168,4 @@ candidate still has to pass the steps listed under *What comes after* below.
 
 ## What comes after
 
-For `new` and `known_host` candidates, roughly in order:
-
-1. **Eyeball the light curve** (dashboard Light curve tab): do individual transits look
-   real? Are they in good-quality data, away from gaps?
-2. **Per-sector consistency:** does the depth hold across sectors and pipelines?
-3. **Centroid / difference-image test** with target pixel files: does the dip come from
-   the target star's pixel position?
-4. **Planet-radius plausibility** with the TIC radius and dilution (`contratio`).
-5. **Statistical validation** (e.g. TRICERATOPS) for the survivors.
-6. **ExoFOP CTOI submission** for anything that survives: the route by which amateurs
-   contribute candidates to TESS follow-up.
+The null test and deep vetting: [vetting.md](vetting.md).

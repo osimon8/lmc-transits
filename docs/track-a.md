@@ -14,6 +14,9 @@ lmc halo inventory    TIC cross-match + list of TESS light curves per star  (clu
 lmc halo search       download light curves, detrend, BLS search, vetting   (cluster job)
 lmc halo known        known-object check: TOIs, planets, EBs, variables,    (coordinator host)
                       contaminating neighbours, period pile-ups
+lmc halo null         the search again on inverted light curves (null test) (cluster job)
+lmc halo vet          deep vetting of every candidate                       (cluster job)
+lmc halo vet-report   null test + deep vetting -> one verdict per candidate (coordinator host)
 lmc halo collect      merge per-task results into one parquet file
 lmc halo run          all of the above in order; safe to re-run at any point
 ```
@@ -86,14 +89,31 @@ lmc halo run          all of the above in order; safe to re-run at any point
 
 ### 4. Known-object check (`lmc halo known`)
 
-Every non-noise result is checked against the TOI list, confirmed planets, TESS and
-Gaia eclipsing-binary catalogues and VSX. Each check looks at the star itself and at
+Every non-noise result is checked against about twenty catalogues: TOIs and community
+TOIs, confirmed planets, published TESS candidate lists, Kepler/K2, Gaia transit
+candidates, TESS and Gaia eclipsing binaries, Gaia orbits, SIMBAD, and VSX, ASAS-SN and
+ZTF variables. Each check looks at the star itself and at
 neighbours within 150″ with a matching period. The check also flags periods that pile
 up across the whole job, which is what instrumental artefacts do. Each result gets a
 status: `new`, `known_planet`, `toi`, `known_fp`, `known_eb`, `contaminated`, `known_host`,
-`known_variable` or `systematic`. Full rules: [known-objects.md](known-objects.md).
+`known_variable` or `systematic` (plus `known_pc` and `known_binary`). Full rules:
+[known-objects.md](known-objects.md).
 
-### 5. Review
+### 5. Null test and deep vetting
+
+- **Null test:** the whole search again on inverted light curves. It measures how
+  often noise alone produces a candidate at each SNR and period.
+- **Deep vetting** of every candidate:
+  - individual transits;
+  - depth across apertures;
+  - centroids;
+  - TESScut difference images fitted at every Gaia star nearby;
+  - neighbours bright enough to mimic the dip;
+  - Gaia binarity.
+
+Full description: [vetting.md](vetting.md).
+
+### 6. Review
 
 The dashboard's Results page filters by disposition and known status. Each candidate
 opens with its diagnostic plot, sky position, Galactic orbit, survey imagery and
@@ -117,9 +137,9 @@ flagged `likely_eb`:
 - **Injection-recovery on real TESS light curves.** `halo.search.inject_box` exists; it
   needs a task kind and a job. This measures completeness, which any occurrence-rate
   statement needs.
-- **Null tests:** inverted light curves, to calibrate the SNR threshold on real noise.
 - **Period-systematics masking in the search itself.** The known-object check flags
   the ~13-day pile-up after the fact. Masking those periods (or the momentum-dump
   times) during the search would let the search find the next-best real signal.
-- **Centroid and pixel-level vetting** of candidates: target pixel files.
+- **Statistical validation** (TRICERATOPS) of candidates that pass vetting
+  ([vetting.md](vetting.md#stage-5-what-this-project-cannot-do)).
 - **Chemistry:** better abundances (APOGEE / GALAH / LAMOST).

@@ -7,8 +7,12 @@ Start with the project [README](../README.md). Then:
   dwarf galaxies the Milky Way absorbed) searched in TESS light curves: target
   selection, light-curve processing, transit search, vetting, validation.
 - [known-objects.md](known-objects.md): how every signal is checked against known
-  planets, TOIs, eclipsing binaries, variables, contaminating neighbours and
-  instrumental period pile-ups, and what each status means.
+  planets, TOIs and community candidates, published candidate lists, eclipsing binaries,
+  variables, contaminating neighbours and instrumental period pile-ups, and what each
+  status means.
+- [vetting.md](vetting.md): from a signal to a believable candidate. The null test
+  (inverted light curves) and deep vetting (individual transits, apertures, centroids,
+  TESScut difference images, Gaia neighbours and binarity), and what's left after that.
 - [detection.md](detection.md): the transit-search engine shared by both tracks
   (multi-band box least squares, vetting statistics).
 - [simulation.md](simulation.md): Track B, the Rubin LSST LMC simulator, and why

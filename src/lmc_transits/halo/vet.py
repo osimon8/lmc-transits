@@ -37,6 +37,7 @@ from scipy import optimize, stats
 from .search import after_gaps, bin_lightcurve, detrend
 
 PIXEL_ARCSEC = 21.0
+UNRESOLVED_ARCSEC = 10.5   # half a pixel: closer neighbours can't be separated in TESS images
 G_SI = 6.674e-11
 MSUN_KG = 1.989e30
 MJUP_KG = 1.898e27
@@ -165,7 +166,9 @@ def test_events(events, depth, dur):
     if p < 1e-3 and frac_rms > 0.5:
         return _verdict("events", "fail", f"transits inconsistent (chi2 {chi2:.0f} for {dof} dof; depth scatter "
                         f"{100 * frac_rms:.0f}%)", **nums), mean
-    if p < 1e-3 or near.sum() > len(d) / 2 or n_neg > len(d) / 3:
+    # Size threshold as in the search's vetting: at high SNR, percent-level depth differences
+    # (red noise, imperfect detrending) are "significant" without meaning anything.
+    if (p < 1e-3 and frac_rms > 0.2) or near.sum() > len(d) / 2 or n_neg > len(d) / 3:
         return _verdict("events", "warn", f"chi2 {chi2:.0f}/{dof}, {int(near.sum())} of {len(d)} next to gaps, "
                         f"{n_neg} with negative depth", **nums), mean
     return _verdict("events", "pass", f"{len(d)} consistent transits (p={p:.2f}); clean-transit SNR {snr_clean:.1f}",
@@ -519,6 +522,7 @@ def pixel_test(tic, ra, dec, gaia_target, neighbours, sector_list, period, t0, d
         implied = np.where(flux_c > 0, amp / flux_c, np.inf)
         possible = (implied < 1.0) | (cand == 0)
         per_sector.append({"sector": int(sector), "n_events": int(n_ev), "chi2": chi, "amp": amp, "aerr": aerr,
+                           "xy": (xs + dx, ys + dy),
                            "cand": cand, "possible": possible, "implied_depth": implied, "free": free,
                            "target_xy": (float(xs[0] + dx), float(ys[0] + dy)), "sigma": sigma,
                            "snr_target": float(amp[0] / aerr[0]) if aerr[0] > 0 else np.nan})
@@ -562,15 +566,47 @@ def pixel_test(tic, ra, dec, gaia_target, neighbours, sector_list, period, t0, d
     if snr < 4:
         return _verdict("pixels", "n/a", f"difference image too faint to locate the source (SNR {snr:.1f})", **nums), panels
     displaced = np.isfinite(off_px) and off_px > 3 * off_err_px
+    nearest = None
+    ps = [s for s in per_sector if np.isfinite(s["free"][0])]
+    if ps:
+        # Gaia star nearest the fitted source position (in the sector with the best-measured centroid).
+        s0 = min(ps, key=lambda s: np.hypot(s["free"][2], s["free"][3]))
+        x_all, y_all = s0["xy"]
+        nearest = int(np.argmin(np.hypot(x_all - s0["free"][0], y_all - s0["free"][1])))
+        nums["nearest_to_centroid"] = str(stars[nearest]["source_id"])
+        nums["nearest_to_centroid_sep_arcsec"] = float(stars[nearest].get("sep", 0.0) or 0.0)
     if displaced and off_px > 0.5 and best != 0 and dchi > 9 and best_sep > 0.5 * PIXEL_ARCSEC:
+        near = ""
+        if nearest is not None and nearest not in (0, best):
+            near = f"; the Gaia star nearest the fitted position is {stars[nearest]['source_id']} ({nums['nearest_to_centroid_sep_arcsec']:.0f}\" away)"
         return _verdict("pixels", "fail", f"the dimming star is Gaia DR3 {best_star['source_id']} ({best_sep:.0f}\" away, "
-                        f"G={st['g'][best]:.1f}), not the target: centroid offset {off:.0f}\" +- {off_err:.0f}\"", **nums), panels
+                        f"G={st['g'][best]:.1f}), not the target: centroid offset {off:.0f}\" +- {off_err:.0f}\"{near}", **nums), panels
     if displaced and off_px > 0.25:
         return _verdict("pixels", "warn", f"difference-image centroid offset {off:.0f}\" +- {off_err:.0f}\" from the target", **nums), panels
     close = [n for n in stars[1:] if (n.get("sep") or 999) < 0.5 * PIXEL_ARCSEC]
     note = f"; {len(close)} Gaia star(s) within 10\" are unresolved by TESS" if close else ""
     return _verdict("pixels", "pass", f"difference image centred on the target (SNR {snr:.1f}; offset {off:.0f}\" +- "
                     f"{off_err:.0f}\"){note}", **nums), panels
+
+
+def pixels_vs_lightcurve(pv, events, snr_lc):
+    """A real transit on the target shows up in the difference image with roughly the
+    light curve's SNR (scaled to the transits in the sectors used, and somewhat lower: a
+    PSF fit to a cutout is cruder than the pipelines' photometry). Much less than that
+    means the dip isn't where the light curve says it is."""
+    if pv["verdict"] not in ("n/a", "pass") or not events or not snr_lc or pv.get("diff_snr") is None:
+        return pv
+    used = set(pv.get("sectors") or [])
+    w_all = sum(1 / r["err"] ** 2 for r in events)
+    w_used = sum(1 / r["err"] ** 2 for r in events if r["sector"] in used)
+    expected = float(snr_lc * np.sqrt(w_used / w_all)) if w_all > 0 else np.nan
+    pv = dict(pv, expected_diff_snr=expected)
+    if np.isfinite(expected) and expected >= 10 and pv["diff_snr"] < 0.3 * expected:
+        pv["verdict"] = "warn"
+        pv["reason"] = (f"the dip barely shows in the pixels: difference-image SNR {pv['diff_snr']:.1f} where the light "
+                        f"curve implies ~{expected:.0f}. A systematic in the light-curve pipeline, or the source is "
+                        f"outside the cutout")
+    return pv
 
 
 def pixel_figure(tic, panels, verdict):
@@ -650,6 +686,8 @@ def events_figure(tic, lc, events, period, t0, dur, shape):
 # ---------------------------------------------------------------- catalogue-based tests
 
 def neighbour_test(neighbours, g_target, depth, contratio, cfg: VetTaskConfig):
+    """Returns verdict "resolved" when only neighbours >= 10" away could mimic the signal;
+    ``settle_neighbours`` turns that into pass/warn once the pixel test has run."""
     neighbours = [n for n in neighbours if n.get("sep", 0) <= 126.0]     # 6 pixels
     """Which Gaia neighbours could produce the observed depth if they were eclipsing
     binaries? A neighbour's light reaches the aperture with a weight that falls with
@@ -659,6 +697,7 @@ def neighbour_test(neighbours, g_target, depth, contratio, cfg: VetTaskConfig):
         return _verdict("neighbours", "pass", "no Gaia neighbours within 6 pixels (126\")", n_neighbours=0, n_can_mimic=0, can_mimic=[])
     f_t = 1.0
     rows = []
+    # (A star Gaia doesn't resolve from the target is not in the list; RUWE flags those.)
     for n in neighbours:
         if n.get("g") is None or not np.isfinite(n["g"]):
             continue
@@ -677,14 +716,40 @@ def neighbour_test(neighbours, g_target, depth, contratio, cfg: VetTaskConfig):
         if need < cfg.max_eclipse_depth:
             mimic.append(r)
     mimic.sort(key=lambda r: r["eclipse_depth_needed"])
-    nums = dict(n_neighbours=len(rows), n_can_mimic=len(mimic), can_mimic=mimic[:5], dilution=float(1 / total),
+    unresolved = [r for r in mimic if r["sep_arcsec"] < UNRESOLVED_ARCSEC]
+    nums = dict(n_neighbours=len(rows), n_can_mimic=len(mimic), n_unresolved=len(unresolved),
+                can_mimic=(unresolved + [r for r in mimic if r not in unresolved])[:6], dilution=float(1 / total),
                 tic_contratio=contratio)
     if not mimic:
         return _verdict("neighbours", "pass", f"no neighbour is bright enough to make a {depth * 1e6:.0f} ppm dip "
                         f"(would need > {100 * cfg.max_eclipse_depth:.0f}% eclipses)", **nums)
+    if unresolved:
+        b = unresolved[0]
+        return _verdict("neighbours", "warn", f"{len(unresolved)} neighbour(s) within {UNRESOLVED_ARCSEC:.0f}\" (unresolved by "
+                        f"TESS) could mimic it: G={b['g']:.1f} at {b['sep_arcsec']:.0f}\" needs {100 * b['eclipse_depth_needed']:.1f}% "
+                        f"eclipses. Only ground-based photometry can clear it.", **nums)
     b = mimic[0]
-    return _verdict("neighbours", "warn", f"{len(mimic)} neighbour(s) could mimic it; most capable: G={b['g']:.1f} at "
-                    f"{b['sep_arcsec']:.0f}\" (needs {100 * b['eclipse_depth_needed']:.1f}% eclipses). The pixel test decides.", **nums)
+    return _verdict("neighbours", "resolved", f"{len(mimic)} neighbour(s) 10\"+ away could mimic it (most capable: G={b['g']:.1f} "
+                    f"at {b['sep_arcsec']:.0f}\", {100 * b['eclipse_depth_needed']:.1f}% eclipses); the pixel test decides", **nums)
+
+
+def settle_neighbours(nt, pt):
+    """The neighbours test needs the pixel test: resolved neighbours that could mimic the
+    signal are cleared by a pixel test that puts the source on the target (pass), and left
+    open when the pixel test couldn't locate the source (warn)."""
+    if nt["verdict"] != "resolved":
+        return nt
+    nt = dict(nt)
+    if pt["verdict"] == "pass":
+        nt["verdict"] = "pass"
+        nt["reason"] += ": it puts the source on the target"
+    elif pt["verdict"] == "fail":
+        nt["verdict"] = "pass"
+        nt["reason"] += ": it puts the source on a neighbour (see pixels)"
+    else:
+        nt["verdict"] = "warn"
+        nt["reason"] += f", but it was {pt['verdict']}"
+    return nt
 
 
 def gaia_rv_test(g, period, mstar):
@@ -765,7 +830,7 @@ def tess_vet(payload, ctx):
     gaia = payload.get("gaia") or {}
     nb = payload.get("neighbours") or []
     g_t = gaia.get("g")
-    tests.append(neighbour_test(nb, g_t if g_t is not None else 12.0, depth, star.get("contratio"), cfg))
+    nt = neighbour_test(nb, g_t if g_t is not None else 12.0, depth, star.get("contratio"), cfg)
     tests.append(gaia_rv_test(gaia, P, star.get("mass")))
     # Difference images for the sectors with the most transits.
     counts = {}
@@ -778,7 +843,9 @@ def tess_vet(payload, ctx):
                                  "g": g_t}, nb, order, P, t0, dur, depth, cfg, ctx.cache_dir, ctx.log)
     except Exception as e:
         pv, panels = _verdict("pixels", "n/a", f"pixel analysis failed: {type(e).__name__}: {str(e)[:80]}"), []
+    pv = pixels_vs_lightcurve(pv, events, cand.get("snr"))
     tests.append(pv)
+    tests.append(settle_neighbours(nt, pv))
     if panels:
         files[f"tic{tic}_pixels.png"] = pixel_figure(tic, panels, pv)
     verdict = combine(tests)

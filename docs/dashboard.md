@@ -40,9 +40,15 @@ tracebacks, and tasks waiting to retry.
 ## Results (`#/candidates`)
 
 Every non-noise result: candidates, likely eclipsing binaries, signals with too few
-transits. Filters: job, disposition, **known status** (see
-[known-objects.md](known-objects.md)), minimum SNR, and free text (TIC id, vetting flag,
-or catalogue name in the known-object matches). Sort by SNR, period, depth or id.
+transits. Filters:
+- job;
+- disposition;
+- **known status** ([known-objects.md](known-objects.md));
+- **vetting verdict**: pass / warn / fail / not vetted ([vetting.md](vetting.md));
+- minimum SNR;
+- free text: TIC id, vetting flag, or catalogue name in the known-object matches.
+
+Sort by SNR, period, depth, id or vetting (pass first).
 
 Click a row to open the **candidate drawer**:
 
@@ -53,6 +59,7 @@ Click a row to open the **candidate drawer**:
 | **Galactic orbit** | 3D Milky Way (schematic disc, bar, bulge), the Sun, the 2 kpc target volume, the star, and its orbit over the next 1 Gyr (bright → faint with time; a moving dot traces it). Caption gives pericentre, apocentre, maximum height and eccentricity. |
 | **Real sky** | DSS2 colour survey imagery around the star (Aladin Lite). Cyan circle: one TESS pixel (21″). Purple circle: the 150″ neighbour-search radius. Yellow line: the star's own motion from the DSS epoch (~1990) to Gaia (2016). Pink markers: catalogue objects from the known-object check (click for details). The layers button switches surveys (2MASS, PanSTARRS, …). |
 | **Known objects** | every catalogue entry the known-object check found: catalogue, name, same star or neighbour, type/disposition, period, period ratio, separation |
+| **Vetting** | the deep-vetting verdict and every test behind it (individual transits, halves, shape, apertures, centroids, difference image, neighbours, Gaia binarity, null test) with its numbers; the per-transit plot; and the TESScut difference images (cyan + target, white circles Gaia stars sized by brightness, red × fitted source). See [vetting.md](vetting.md). |
 | **Details** | every stored field: vetting statistics, Gaia kinematics and chemistry, TIC parameters |
 
 The header links go to ExoFOP (TESS follow-up), MAST, Gaia DR3 in VizieR, SIMBAD, and

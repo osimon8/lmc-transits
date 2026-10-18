@@ -1,0 +1,161 @@
+# Vetting: from a signal to a believable candidate
+
+A "candidate" from the search is a periodic dip that passed the automatic checks. Most
+such signals in TESS data are not planets:
+- eclipsing binaries, on the star or on a neighbour whose light leaks into the aperture;
+- instrumental systematics;
+- noise that happens to line up.
+
+Vetting is the sequence of tests that removes them. Each stage costs more than the one
+before, so each runs on what survived the previous one.
+
+| Stage | Question | Where | Doc |
+|---|---|---|---|
+| 1. Search vetting | Does the signal look like a transit at all (odd/even depths, secondary eclipse, ellipsoidal variation, duration, size)? | every star, in the search task | [detection.md](detection.md), [track-a.md](track-a.md) |
+| 2. Known-object check | Is it already catalogued: planet, TOI, community candidate, eclipsing binary, variable, a neighbour with the same period, a period pile-up? | every non-noise result | [known-objects.md](known-objects.md) |
+| 3. Null test | How often does noise alone produce a signal this strong at this period? | the whole job, run again on inverted light curves | below |
+| 4. Deep vetting | Do the individual transits, apertures, centroids, pixels and Gaia data point to the target star? | every candidate | below |
+| 5. Outside this project | Ground-based photometry, spectroscopy, statistical validation | survivors | below |
+
+```bash
+lmc halo null          # stage 3: submits the inverted-light-curve twin of halo-search-v1
+lmc halo vet           # stage 4: one tess_vet task per candidate (needs `lmc halo known` first)
+lmc halo vet-report    # combines 3 + 4 into a verdict per candidate -> dashboard "Vetting"
+```
+
+All three are safe to re-run. `vet-report` can run while the null job is still
+going; re-run it when the null job finishes.
+
+## Stage 3: the null test
+
+**Idea.** Search the same light curves upside down. Flipping a light curve (flux → 2 −
+flux) turns every real dip into a bump, which the search ignores. Every "candidate" the
+flipped search finds is therefore noise or systematics. Noise and most systematics are
+roughly symmetric, so the flipped search finds about as many false signals as the real
+search does. This is the standard way to measure a transit survey's false-alarm rate on
+its own data; Kepler did it for its final catalogue (DR25; Thompson et al. 2018,
+Coughlin 2017).
+
+**What runs.** `halo-search-v1-null-invert` runs the same 20,961 stars and the same
+config as `halo-search-v1`, plus `null: "invert"` (`halo/search.py:null_transform`).
+Inversion happens before detrending, so the whole pipeline (gap trimming, detrending,
+binning, search, vetting) is identical.
+
+**What it measures.**
+- **Reliability per SNR × period bin.** Count candidates in each bin, in both jobs, leaving
+  out the period pile-ups the known-object check found (same ranges for both). Then:
+
+      reliability = 1 − N_null / N_real
+
+  This is Kepler DR25's definition. A bin where the flipped search finds as many
+  candidates as the real one has reliability 0: its real candidates are no more
+  trustworthy than noise.
+  - SNR bins: 9, 10, 12, 15, 20, 30, 50+.
+  - Period bins: 0.5, 1, 2, 5, 10, 15.2, 20 d.
+  - The table is saved as `jobs/halo-search-v1/null_test.csv`.
+- **The star's own null.** The same star's flipped light curve is searched too. If it
+  produces a signal nearly as strong (≥ 80% of the SNR), the star's noise makes such
+  signals easily.
+
+**Verdict:**
+- **fail:** reliability < 0.5 in the candidate's bin, or the period is in a pile-up;
+- **warn:** reliability < 0.9, or the star's own flipped light curve gives a comparable
+  signal;
+- **pass:** neither.
+
+**Limitation.** Inversion only reproduces artefacts that are symmetric in flux. Things
+that only ever make dips are missed: momentum dumps, some scattered-light features,
+real eclipses on neighbours. So the measured reliability is an *upper limit*.
+
+## Stage 4: deep vetting
+
+One `tess_vet` task per candidate (`halo/vet.py`). The task re-reads the star's light
+curves from the worker cache, downloads TESScut pixel cutouts, and runs the tests below.
+Every test returns **pass**, **warn**, **fail** or **n/a** (couldn't be run, e.g. no SPOC
+data), with the numbers behind it.
+
+The candidate's overall verdict combines all the tests:
+- **fail** if any test fails;
+- **warn** if any test warns;
+- **pass** otherwise.
+
+### The tests
+
+| Test | What it does | Fails when | Warns when |
+|---|---|---|---|
+| **events** | Measures every transit separately: its depth, SNR and coverage, and whether it falls within one duration of a data gap. Momentum dumps show up as short gaps once their flagged cadences are dropped. Checks the transits agree (χ²) and recomputes the SNR from "clean" transits only. | clean-transit SNR < 5 (the signal lives in transits next to gaps); or χ² p < 0.001 *and* depth scatter > 50% of the depth | χ² p < 0.001; more than half the transits next to gaps; more than a third with negative depth |
+| **halves** | Depth of the first vs the second half of the transits. A real transit doesn't change; a drifting systematic or a mis-identified alias does. | > 4σ and > 30% different | > 3σ, or one half alone has SNR < 3 |
+| **shape** | Fits a trapezoid to the folded transit. A V shape (ingress ≈ half the duration) is typical of grazing eclipsing binaries; planets are usually flat-bottomed. | (never: grazing planets are V-shaped too) | V-shaped and V preferred by Δχ² > 9 |
+| **aperture** | QLP light curves come in three apertures (small, default, large). Measures the depth in each at the fixed ephemeris. A neighbour's eclipse gets *deeper* in a larger aperture (more of its light is included); the target's doesn't. | large/small depth > 1.3 at > 3σ | > 1.15 at > 2σ |
+| **centroid** | SPOC and TESS-SPOC light curves include the flux-weighted centroid. If the dip is on another star, the centroid moves during transit. The source offset is ≈ shift / depth. | shift > 3σ and implied offset > 10″ | |
+| **pixels** | TESScut 15 × 15-pixel cutouts of the full-frame images for the 4 sectors with the most transits. Builds a difference image (out-of-transit minus in-transit, averaged over transits), which shows the star that actually dims. Fits a PSF at the target and at every Gaia DR3 star around it, after calibrating the cutout's coordinates and PSF width on the direct image. Also fits a free centroid. Stars whose implied eclipse would be deeper than 100% are excluded. | centroid displaced ≥ 0.5 px (10″) at > 3σ (0.1-px systematic floor), *and* a Gaia star ≥ 10″ from the target fits better by Δχ² > 9 | centroid displaced ≥ 0.25 px at > 3σ |
+| **neighbours** | For each Gaia star within 126″ (6 pixels): how deep its eclipses would need to be to produce our dip, given its brightness and how much of its light reaches the aperture. | | some neighbour could do it with eclipses < 50% deep (the pixel test then decides) |
+| **gaia_rv** | Gaia DR3 for the target: RUWE (> 1.4 suggests an unresolved companion) and RV variability. Gives an approximate upper limit on a companion's mass from the scatter of the RV epochs. | RVs vary (p < 0.01, renormalised GoF > 4, ≥ 10 epochs: a spectroscopic binary) | RUWE > 1.4 |
+| **null** | Stage 3, applied to this candidate (added by `vet-report`) | see above | see above |
+
+### What each test can and cannot see
+
+- **Resolution.** TESS pixels are 21″. The pixel and centroid tests can tell the target
+  apart from a star ≳ 10″ away. They *cannot* separate stars within ~10″, or a companion
+  that Gaia doesn't resolve (≲ 1″). Such stars are listed by the neighbours test. Only
+  ground-based photometry with arcsecond seeing can clear them.
+- **Faint candidates.** A shallow dip gives a faint difference image. Below SNR 4 the
+  pixel test reports n/a, not pass.
+- **The Gaia RV limit is rough.** It assumes the RV epochs sample the orbit and uses
+  only the combined error. It rules out heavy stellar companions (typically ≳ 100 M_J
+  for these halo stars). It cannot tell a planet from a brown dwarf.
+- **Shape needs SNR.** At low SNR the V-vs-U distinction is not constrained, and the test
+  says so.
+
+### Output
+
+- **Dashboard:** a *Vetting* column and filter on the Results page, and a *Vetting* tab in
+  the candidate drawer. The tab shows the verdict of every test with its numbers, the
+  per-transit plot and the difference images. In the images: cyan + is the target, white
+  circles are Gaia stars (larger = brighter), red × is the fitted source position.
+- **`jobs/halo-search-v1/vetting.parquet`:** one row per candidate, with the known
+  status, every test's verdict, and the reasons for fails and warnings.
+- **`jobs/halo-search-v1-vet-v1/`:** full per-candidate reports and the figures.
+- **Coordinator annotations** (`kind = "vet"`), available through
+  `/api/results?vet=pass|warn|fail|unchecked`.
+
+### Validation on known objects
+
+Candidates the known-object check had already explained are vetted too. They are
+controls:
+- a contaminated signal should fail the pixel or aperture test;
+- a TOI should pass.
+
+Results are in [run-log.md](run-log.md).
+- **TIC 94043169:** the known-object check found a Gaia/ASAS eclipsing binary 101″ away
+  with the same 3.047-day period. The pixel test independently names that same star,
+  Gaia DR3 3040263557636655616 (G = 11.1, 101″), as the source: centroid offset 106″ ± 1″.
+  The aperture test also fails, with the dip 5.7× deeper in the large aperture.
+- **TOI-324.01:** passes every test.
+- **TOI-5962.01:** dispositioned false positive by TFOP. It passes our tests except
+  *neighbours*: a G = 14.6 star 10″ away could produce the dip with 7% eclipses. TESS
+  can't resolve that; ground-based photometry can, which is presumably how TFOP ruled it
+  out. This is the resolution limit described above.
+
+## Stage 5: what this project cannot do
+
+A candidate that passes everything here is a *vetted candidate*, not a planet. The
+remaining steps, roughly in order:
+
+1. **Check ExoFOP again.** Someone may have started observing it since our catalogue
+   download. ExoFOP's target page is linked from the drawer.
+2. **Statistical validation** with [TRICERATOPS](https://github.com/stevengiacalone/triceratops)
+   (Giacalone et al. 2021). It computes the probability that the signal is a planet on the
+   target rather than an EB or a blend with a nearby star, using the TESS data and the
+   Gaia neighbours. This can be added here.
+3. **Report it.** Submit it as a CTOI (Community TESS Object of Interest) on ExoFOP.
+   That's how amateurs and independent teams hand candidates to the TESS Follow-up
+   Observing Program (TFOP). Submitting needs an ExoFOP account.
+4. **Ground-based photometry** (TFOP SG1) to clear neighbours within ~10″ and confirm the
+   transit is on target. Amateur observatories contribute here too.
+5. **Spectroscopy** (TFOP SG2/SG4): rules out eclipsing binaries through RV variation,
+   then measures the planet's mass.
+
+For halo stars there is one more step that matters for this project's question:
+**chemistry** (APOGEE / GALAH / LAMOST abundances) to show whether the host was born in
+a dwarf galaxy the Milky Way absorbed ([track-a.md](track-a.md)).

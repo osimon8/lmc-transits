@@ -39,7 +39,7 @@ from being a bottleneck, and a single file makes backup and recovery trivial.
 - **Task:** one unit of work, e.g. one star's TESS search. A task's id is a hash of
   (job, kind, payload), so re-submitting a job only adds tasks that don't exist yet.
   Task kinds are registered in `cluster/tasks.py` (`HANDLERS`): `sleep` (smoke test),
-  `sim_search` (Track B), `tess_inventory` and `tess_search` (Track A).
+  `sim_search` (Track B), `tess_inventory`, `tess_search` and `tess_vet` (Track A).
 - **Lease:** a claimed task belongs to a worker until the lease expires (10 min,
   `LMC_LEASE_S`). The worker's heartbeat (every 20 s) keeps it alive. If a worker
   disappears, its tasks go back to the queue, up to `max_attempts` times.
@@ -133,11 +133,11 @@ Worker and admin endpoints need `Authorization: Bearer <token>`. Interactive doc
 | `GET /api/data/{dataset}/lightcurves`, `/objects` | ✓ | simulated data for Track B workers |
 | `POST /api/jobs` | ✓ | submit a job (idempotent) |
 | `POST /api/jobs/{id}/action` | ✓ | pause / resume / cancel / retry |
-| `POST /api/jobs/{id}/annotations` | ✓ | store annotations (e.g. known-object check) |
+| `POST /api/jobs/{id}/annotations` | ✓ | store annotations: `known` (known-object check), `vet` (deep vetting + null test) |
 | `POST /api/workers/{id}/command` | ✓ | drain / stop / clear |
 | `DELETE /api/workers/{id}` | ✓ | forget an offline, idle worker |
 | `GET /api/overview`, `/api/jobs/{id}` | | dashboard data |
-| `GET /api/results?job&disposition&known&min_snr&q&sort&limit&offset` | | result rows with known-object status |
+| `GET /api/results?job&disposition&known&vet&min_snr&q&sort&limit&offset` | | result rows with known-object status and vetting verdict |
 | `GET /api/sky/{job}`, `/api/sky/{job}/live?since=` | | 3D view data: every target + its state; what's running |
 | `GET /api/star/{gaia_dr3_id}` | | everything known about one star |
 | `GET /api/orbit/{gaia_dr3_id}?gyr=1` | | Galactic orbit (galpy) |
@@ -158,7 +158,7 @@ lmc job <id> pause|resume|cancel|retry
 lmc node drain|stop|resume|forget <worker id>
 lmc test-job -n 24 --seconds 5            # smoke-test the cluster
 lmc sim submit --dataset sim-dev-v1       # Track B search on the cluster
-lmc halo targets | inventory | search | run | known | collect
+lmc halo targets | inventory | search | run | known | null | vet | vet-report | collect
 lmc ec2 launch | list | terminate
 ```
 

@@ -17,9 +17,9 @@ the coordinator with `--coordinator http://100.115.244.62:8770` (or `$LMC_COORDI
 | ↳ coordinator state | `cluster/coordinator.sqlite` (jobs, tasks, leases, workers, result rows, annotations, events) |
 | ↳ worker wheels served to other machines | `cluster/dist/<code version>/` |
 | ↳ halo target list and Gaia query caches | `halo/targets.parquet`, `halo/gaia_fast_rvs.parquet`, `halo/gaia_dr2_ids.parquet` |
-| ↳ per-job outputs | `jobs/<job>/results/<task>.parquet` (full per-star rows), `jobs/<job>/files/` (plots), `jobs/<job>/known.parquet`, `jobs/<job>/known_meta.json` |
-| ↳ reference catalogues | `catalogs/` (TOI list, NASA Exoplanet Archive, TESS EBs, cached Gaia/VSX cone searches; `*.meta.json` has retrieval times) |
-| ↳ orion worker's download cache | `cache/` (TESS light curves; safe to delete, re-downloads) |
+| ↳ per-job outputs | `jobs/<job>/results/<task>.parquet` (full per-star rows), `jobs/<job>/files/` (plots), `jobs/<job>/known.parquet`, `jobs/<job>/known_meta.json`, `jobs/<job>/vetting.parquet`, `jobs/<job>/null_test.csv` |
+| ↳ reference catalogues | `catalogs/` (whole catalogues, plus per-star caches of cone searches and Gaia/SIMBAD queries `near_*.parquet`; `*.meta.json` has retrieval times) |
+| ↳ orion worker's download cache | `cache/tess/` (light curves), `cache/tesscut/` (pixel cutouts for vetting); safe to delete, re-downloads |
 | Admin/worker token | `~/.config/lmc-transits/token` (mode 600; never commit it) |
 | Other Linux workers | code + venv in `~/.local/share/lmc-transits/`, cache in `~/.cache/lmc-transits/` |
 | Windows worker | `%LOCALAPPDATA%\lmc-transits\`, token in `%USERPROFILE%\.config\lmc-transits\token` |
@@ -60,6 +60,9 @@ lmc jobs                                  # every job's progress + online worker
 lmc job halo-search-v1 pause|resume|cancel|retry
 lmc halo run                              # Track A end to end; re-run any time, only missing work is added
 lmc halo known                            # (re)run the known-object check on the search results
+lmc halo null                             # null test: the search again on inverted light curves
+lmc halo vet                              # deep vetting of every candidate (TESScut pixels, Gaia)
+lmc halo vet-report                       # null test + deep vetting -> verdicts on the dashboard
 lmc halo collect --job halo-search-v1     # all per-star rows -> one parquet file
 lmc node drain|stop|resume|forget <id>    # manage a worker node (below)
 ```

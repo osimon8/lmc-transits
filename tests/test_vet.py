@@ -88,8 +88,25 @@ def test_neighbour_capability():
     v = vet.neighbour_test(nb, 11.0, 0.01, None, vet.VetTaskConfig())
     # a 1% dip: the G=12 star (40% of the flux) could do it with ~3.5% eclipses, the G=19 one can't
     assert v["n_can_mimic"] == 1 and v["can_mimic"][0]["source_id"] == "1"
+    # ...but it is 30" away, so the pixel test can tell: the verdict waits for it
+    assert v["verdict"] == "resolved"
+    assert vet.settle_neighbours(v, {"verdict": "pass"})["verdict"] == "pass"
+    assert vet.settle_neighbours(v, {"verdict": "n/a"})["verdict"] == "warn"
     v = vet.neighbour_test(nb[1:], 11.0, 0.01, None, vet.VetTaskConfig())
     assert v["verdict"] == "pass"
+    # a bright star 5" away can't be separated by TESS at all
+    v = vet.neighbour_test([{"source_id": 3, "sep": 5.0, "g": 13.0}], 11.0, 0.01, None, vet.VetTaskConfig())
+    assert v["verdict"] == "warn" and v["n_unresolved"] == 1
+    assert vet.settle_neighbours(v, {"verdict": "pass"})["verdict"] == "warn"
+
+
+def test_pixels_must_show_the_light_curve_signal():
+    events = [{"sector": 1, "err": 1e-3}, {"sector": 1, "err": 1e-3}, {"sector": 2, "err": 1e-3}, {"sector": 2, "err": 1e-3}]
+    pv = {"test": "pixels", "verdict": "n/a", "reason": "faint", "diff_snr": 1.5, "sectors": [1, 2]}
+    assert vet.pixels_vs_lightcurve(pv, events, 30.0)["verdict"] == "warn"
+    assert vet.pixels_vs_lightcurve(dict(pv, diff_snr=20.0, verdict="pass"), events, 30.0)["verdict"] == "pass"
+    # a weak light-curve signal can't be expected to show in the pixels
+    assert vet.pixels_vs_lightcurve(pv, events, 9.0)["verdict"] == "n/a"
 
 
 def test_gaia_rv():

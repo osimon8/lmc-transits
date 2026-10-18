@@ -230,7 +230,7 @@ def submit_vet(coord, search_job="halo-search-v1", job_id=None, inventory_job="h
     cache). Every status is vetted by default: the already-explained ones (TOIs, known false
     positives, contaminated) are the controls that show whether each test works.
     """
-    job_id = job_id or f"{search_job}-vet-v1"
+    job_id = job_id or f"{search_job}-vet-v2"
     payloads = vet_payloads(search_job, inventory_job, statuses, dispositions, log=log)
     res = coord.submit(job_id, "tess_vet", payloads, description=f"deep vetting of {search_job} candidates",
                        config={"cutout_size": 15, "max_pixel_sectors": 4}, priority=3, max_attempts=4)
@@ -312,7 +312,7 @@ def vet_report(coord, search_job="halo-search-v1", vet_job=None, null_job=None, 
     it as 'vet' annotations on the search job, and write jobs/<search_job>/vetting.parquet
     and null_test.csv."""
     from .vet import combine
-    vet_job = vet_job or f"{search_job}-vet-v1"
+    vet_job = vet_job or f"{search_job}-vet-v2"
     rows = fetch_results(coord, vet_job)
     log(f"{vet_job}: {len(rows)} vetted candidates")
     try:
