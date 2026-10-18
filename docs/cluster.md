@@ -142,6 +142,7 @@ Worker and admin endpoints need `Authorization: Bearer <token>`. Interactive doc
 | `GET /api/star/{gaia_dr3_id}` | | everything known about one star |
 | `GET /api/orbit/{gaia_dr3_id}?gyr=1` | | Galactic orbit (galpy) |
 | `GET /api/files/{job}/{name}` | | plots |
+| `GET /api/guide`, `/api/guide/{doc}` | | the project's docs/*.md, for the dashboard's Guide page |
 | `GET /dist/info`, `/dist/{wheel}`, `/bootstrap/{script}` | | worker installation |
 
 Gaia DR3 source ids are returned as strings: they exceed 2⁵³ and JavaScript (and any

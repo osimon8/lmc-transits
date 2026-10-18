@@ -632,7 +632,7 @@ async function guidePage(doc) {
   if (doc) {
     $("#view").innerHTML = `<div class="panel guide doc"><a href="#/guide">← Guide</a><div id="docbody" class="muted">loading…</div></div>`;
     try {
-      const md = await (await fetch(`/api/docs/${encodeURIComponent(doc)}`)).text();
+      const md = await (await fetch(`/api/guide/${encodeURIComponent(doc)}`)).text();
       let html = window.marked ? marked.parse(md) : `<pre>${esc(md)}</pre>`;
       // links between docs stay inside the dashboard
       html = html.replace(/href="(?:\.\/)?([A-Za-z0-9._-]+)\.md(#[^"]*)?"/g, (m, name) => `href="#/guide/${name}"`);
@@ -643,7 +643,7 @@ async function guidePage(doc) {
   }
   $("#view").innerHTML = Guide.guideIndexHTML(await guideStats());
   try {
-    const d = await api("/api/docs");
+    const d = await api("/api/guide");
     $("#doclist").innerHTML = `<ul>${d.docs.map((n) => `<li><a href="#/guide/${encodeURIComponent(n)}">${esc(n)}</a></li>`).join("")}</ul>`;
   } catch (e) { $("#doclist").textContent = e.message; }
 }

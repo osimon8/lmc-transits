@@ -380,11 +380,11 @@ def _routes(app):
         job["stats"] = st
         return job
 
-    @app.get("/api/docs")
+    @app.get("/api/guide")
     def docs_index():
         return {"docs": sorted(p.stem for p in DOCS.glob("*.md"))}
 
-    @app.get("/api/docs/{name}", response_class=PlainTextResponse)
+    @app.get("/api/guide/{name}", response_class=PlainTextResponse)
     def docs(name: str):
         """The project's documentation (docs/*.md), for the dashboard's Guide page."""
         p = DOCS / f"{name}.md"
