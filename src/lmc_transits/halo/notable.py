@@ -52,6 +52,43 @@ def location(t, z):
     return "undetermined", ""
 
 
+CONTACT_DUTY = 0.08    # eclipse duration / period above this: contact or ellipsoidal (EW-like)
+
+
+def eb_consistent(report, duty=0.0):
+    """(consistent, note) for an eclipsing-binary signal.
+
+    The planet-oriented events test calls alternating eclipse depths "inconsistent"; for an
+    EB found at half its period (primary and secondary alternating) that is expected. Here
+    the eclipses are judged separately within odd and even epochs, and the signal must
+    survive without the eclipses next to data gaps (clean-eclipse SNR >= 5)."""
+    t = _tests(report)
+    ev = t.get("events", {})
+    if (ev.get("snr_clean") is not None and ev["snr_clean"] < 5) or "data gaps" in (ev.get("reason") or ""):
+        return False, ev.get("reason", "")
+    events = (report or {}).get("events", [])
+    if duty > CONTACT_DUTY:
+        # Contact/ellipsoidal binaries vary continuously: a box "eclipse depth" against a
+        # local baseline on the slopes is not meaningful, so only the halves test applies.
+        events = []
+    worst = 0.0
+    for parity in (0, 1):
+        g = [e for e in events if e["epoch"] % 2 == parity and e["err"] > 0]
+        if len(g) < 2:
+            continue
+        d = np.array([e["depth"] for e in g])
+        w = 1 / np.array([e["err"] for e in g]) ** 2
+        mean = np.sum(w * d) / w.sum()
+        excess = np.sum(w * (d - mean) ** 2) / w.sum() - len(d) / w.sum()
+        frac = np.sqrt(max(excess, 0)) / abs(mean) if mean else np.inf
+        worst = max(worst, frac)
+    if worst > 0.5:
+        return False, f"eclipse depths scatter by {100 * worst:.0f}% even within odd/even eclipses"
+    if t.get("halves", {}).get("verdict") == "fail":
+        return False, t["halves"].get("reason", "")
+    return True, ""
+
+
 def true_period(row):
     """(period, note) from the search's odd/even and secondary measurements."""
     P = row["period"]
@@ -91,17 +128,17 @@ def build(coord, search_job="halo-search-v1", vet_job=None, log=print):
         s = full.loc[tic].to_dict() if tic in full.index else {}
         s["period"] = r["period"]
         P_true, pnote = true_period(s)
-        ev = t.get("events", {})
-        real = ev.get("verdict") != "fail" and t.get("halves", {}).get("verdict") != "fail"
+        real, real_note = eb_consistent(rep, r["duration"] / P_true if P_true else 0.0)
         sid = int(rep["source_id"]) if str(rep.get("source_id", "")).isdigit() else None
         tg = targets.loc[sid] if sid is not None and sid in targets.index else None
         dist = 1 / tg["parallax"] if tg is not None and tg["parallax"] > 0 else np.nan
         out.append({
             "tic": tic, "source_id": str(sid), "disposition": s.get("disposition"), "known": kn.get(tic),
             "location": loc, "location_evidence": how, "real": real,
-            "real_note": "" if real else (ev.get("reason") or t.get("halves", {}).get("reason") or ""),
+            "real_note": real_note,
             "period": r["period"], "period_true": P_true, "period_note": pnote, "depth": r["depth"],
             "duration_h": r["duration"] * 24, "duty": r["duration"] / P_true, "snr": r["snr"],
+            "eb_type": "contact/ellipsoidal" if r["duration"] / P_true > CONTACT_DUTY else "detached/semi-detached",
             "n_events": s.get("n_events"), "flags": s.get("flags"),
             "population": s.get("star_population"), "mh": s.get("star_mh_gspspec"), "alphafe": s.get("star_alphafe_gspspec"),
             "v_toomre": s.get("star_v_toomre"), "ecc": s.get("star_ecc"), "lz": s.get("star_lz"),
@@ -153,13 +190,13 @@ def write_doc(df, search_job, vet_job, out=None):
     L.append("## New eclipsing binaries on halo stars\n")
     L.append("Sorted by population (accreted first) and depth. [M/H] and [α/Fe] are Gaia GSP-Spec where usable. "
              "*Duty* = eclipse duration / period: large values mean close or contact binaries, small ones detached.\n")
-    L.append("| TIC | Gaia DR3 | Pop. | [M/H] | G | d (kpc) | P (d) | P (true) | Depth | Duty | Evidence | Period note | RUWE |")
-    L.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    L.append("| TIC | Gaia DR3 | Pop. | [M/H] | G | d (kpc) | P (d) | P (true) | Depth | Duty | Type | Evidence | Period note | RUWE |")
+    L.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     order = {"accreted": 0, "unclassified": 1, "in_situ": 2}
     for r in good.assign(o=good["population"].map(order).fillna(3)).sort_values(["o", "depth"], ascending=[True, False]).to_dict("records"):
         L.append(f"| {r['tic']} | {r['source_id']} | {r['population']} | {_fmt(r['mh'], '.2f')} | {_fmt(r['g'], '.1f')} | "
                  f"{_fmt(r['dist_kpc'], '.2f')} | {r['period']:.5f} | {r['period_true']:.5f} | {100 * r['depth']:.1f}% | "
-                 f"{_fmt(r['duty'], '.3f')} | {r['location_evidence']} | {r['period_note']} | {_fmt(r['ruwe'], '.2f')} |")
+                 f"{_fmt(r['duty'], '.3f')} | {r['eb_type']} | {r['location_evidence']} | {r['period_note']} | {_fmt(r['ruwe'], '.2f')} |")
     L.append("\n## Few-transit events on halo stars\n")
     L.append("Fewer than 3 transits/eclipses in the data, so the period is uncertain (often a multiple of the true one). "
              "Long-period EBs, and potentially long-period transiting planets; each needs a look at its light curve.\n")
