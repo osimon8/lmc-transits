@@ -189,6 +189,14 @@ def cmd_halo_injectvet(args):
         injectvet.submit(_coord(args), job_id=args.job, n=args.n)
 
 
+def cmd_halo_multi(args):
+    from .halo import jobs
+    if args.report:
+        jobs.multi_report(args.job, args.out)
+    else:
+        jobs.submit_multi(_coord(args), args.job, args.inventory, args.out, multi=args.n)
+
+
 def cmd_halo_calibrate(args):
     from .halo import calibrate
     if args.report:
@@ -376,6 +384,13 @@ def main(argv=None):
     x.add_argument("--job", default="inject-vet-v1", help="job id (same seed: the same synthetic planets)")
     x.add_argument("--report", action="store_true")
     x.set_defaults(fn=cmd_halo_injectvet)
+    x = hs.add_parser("multi", help="multi-planet search: candidates re-searched with the first signal masked; --report")
+    x.add_argument("--job", default="halo-search-v2", help="search job whose candidates to re-search")
+    x.add_argument("--inventory", default="halo-inventory-v2", help="that search's inventory job")
+    x.add_argument("--out", help="job id (default <job>-multi)")
+    x.add_argument("--n", type=int, default=2, help="further signals to look for per star")
+    x.add_argument("--report", action="store_true")
+    x.set_defaults(fn=cmd_halo_multi)
     x = hs.add_parser("calibrate", help="run search + vetting on TOIs with known answers (re-run after the inventory); --report")
     x.add_argument("--report", action="store_true", help="error rates of the search and of each vetting test")
     x.add_argument("--vet-job", default="calib-vet-v2", help="vetting job (a new id to re-vet under new rules)")

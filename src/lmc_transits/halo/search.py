@@ -46,6 +46,11 @@ class TessSearchConfig:
     with_null: bool = False
     # v2: skip BLS peaks whose transits mostly sit at data-gap edges (see PipelineConfig).
     max_gap_frac: float | None = None
+    # Multi-signal search: the payload's star["mask"] lists known signals ({period, t0 (MJD),
+    # duration}); their transits are cut out (+-mask_widths durations) before searching, and
+    # up to ``multi`` further signals are found, each masked in turn (see search_masked).
+    multi: int = 0
+    mask_widths: float = 1.0
     vet: dict = field(default_factory=dict)
 
     @classmethod
@@ -146,6 +151,81 @@ def search(tic, sectors, star, cfg: TessSearchConfig):
         nrow, _, _ = search(tic, sectors, star, replace(cfg, null="invert", with_null=False))
         row["null_snr"], row["null_period"] = nrow.get("snr"), nrow.get("period")
         row["null_disposition"] = nrow.get("disposition")
+    return row, lc, res
+
+
+def _plain(v):
+    """JSON-safe scalar (numpy ints aren't; NaN -> None)."""
+    if isinstance(v, (np.integer,)):
+        return int(v)
+    if isinstance(v, (float, np.floating)):
+        return float(v) if np.isfinite(v) else None
+    return v
+
+
+def mask_transits(df, signals, widths=1.0):
+    """Drop the points within +-widths transit durations of each signal's transits."""
+    keep = np.ones(len(df), bool)
+    t = df["mjd"].values
+    for sg in signals:
+        P, t0, dur = float(sg["period"]), float(sg["t0"]), float(sg["duration"])
+        dt = (t - t0 + 0.5 * P) % P - 0.5 * P
+        keep &= np.abs(dt) > widths * max(dur, 1 / 24)
+    return df[keep].reset_index(drop=True)
+
+
+def relation(sig, masked):
+    """How a new signal relates to an already-masked one: harmonic (alias), secondary
+    eclipse (same period, half a period off: the masked signal is an EB) or independent."""
+    for m in masked:
+        P1, P2 = float(m["period"]), float(sig["period"])
+        r = max(P1, P2) / min(P1, P2)
+        if abs(r - 1) < 2e-3:
+            ph = ((float(sig["t0"]) - float(m["t0"])) / P1) % 1
+            return "secondary_eclipse" if abs(ph - 0.5) < 0.05 else "same_period"
+        n = round(r)
+        if n <= 6 and abs(r - n) < 2e-3 * n:
+            return f"harmonic_x{n}" if P2 < P1 else f"subharmonic_x{n}"
+    # Near-resonant ratios (3:2, 2:1 within a few %) stay "independent": real systems have them.
+    return "independent"
+
+
+def search_masked(tic, sectors, star, cfg: TessSearchConfig):
+    """Search after masking the star's known signals (star["mask"]); repeat ``multi`` times,
+    masking each new signal. Returns (row of the first new signal, lc, res) with all the new
+    signals in row["signals"]."""
+    df = build_frame(tic, null_transform(sectors, cfg.null), cfg)
+    if df is None:
+        return {"object_id": int(tic), "disposition": "noise", "flags": "no_usable_data"}, None, None
+    masked = [{k: float(m[k]) for k in ("period", "t0", "duration")} for m in star.get("mask", [])]
+    rstar, mstar = star.get("rad"), star.get("mass")
+    rstar = float(rstar) if rstar is not None and np.isfinite(rstar) else None
+    mstar = float(mstar) if mstar is not None and np.isfinite(mstar) else None
+    found, first = [], None
+    for _ in range(max(cfg.multi, 1)):
+        d = mask_transits(df, masked, cfg.mask_widths)
+        if len(d) < 200:
+            break
+        pcfg = pipeline_config(cfg, d)
+        row, lc, res = process_star(d, np.nan, pcfg, return_details=True, rstar=rstar, mstar=mstar)
+        if row.get("period") is None or not np.isfinite(row.get("period") or np.nan):
+            break
+        row["relation"] = relation(row, masked)
+        row["frac_masked"] = float(1 - len(d) / len(df))
+        if first is None:
+            first = (row, lc, res)
+        found.append({k: _plain(row.get(k)) for k in ("period", "t0", "duration", "depth", "snr", "disposition",
+                                                      "flags", "relation", "rp_rjup", "n_events")})
+        if row.get("disposition") not in ("candidate", "likely_eb", "insufficient_events"):
+            break                     # nothing significant left
+        masked.append({k: float(row[k]) for k in ("period", "t0", "duration")})
+    if first is None:
+        return {"object_id": int(tic), "disposition": "noise", "flags": "nothing_after_masking",
+                "signals": []}, None, None
+    row, lc, res = first
+    row["signals"] = found
+    row["n_sectors"] = int(df["band"].nunique())
+    row["n_masked"] = len(star.get("mask", []))
     return row, lc, res
 
 

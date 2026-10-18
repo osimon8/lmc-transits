@@ -93,6 +93,58 @@ def submit_search(coord, inventory_job="halo-inventory-v2", job_id="halo-search-
     return {"submitted": total, "added": added}
 
 
+def submit_multi(coord, search_job="halo-search-v2", inventory_job="halo-inventory-v2", job_id=None,
+                 dispositions=("candidate",), multi=2, log=print):
+    """Multi-planet search: re-search the stars whose first signal is planet-like, with that
+    signal's transits masked (TessSearchConfig.multi / search_masked). Only those stars, so it
+    costs a few percent of the full search. Default id: ``<search_job>-multi``."""
+    job_id = job_id or f"{search_job}-multi"
+    real = coord.get(f"/api/jobs/{search_job}").json()
+    cfg = {**real["config"], "multi": int(multi), "with_null": False}
+    res = job_results(search_job)
+    first = res[res["disposition"].isin(dispositions)].drop_duplicates("tic").set_index("tic")
+    m = search_targets(inventory_job)
+    m = m[m["tic"].isin(first.index)]
+    payloads = []
+    for r in m.sort_values("tic").to_dict("records"):
+        f = first.loc[r["tic"]]
+        star = {"tic": int(r["tic"]), "sectors": json.loads(r["sectors"]),
+                "mask": [{"period": float(f["period"]), "t0": float(f["t0"]), "duration": float(f["duration"])}]}
+        for k in STAR_EXTRA:
+            if k in r and pd.notna(r[k]):
+                v = r[k]
+                star[k] = v.item() if isinstance(v, np.generic) else v
+        payloads.append({"stars": [star]})
+    if not payloads:
+        log("no stars to search")
+        return None
+    r = coord.submit(job_id, "tess_search", payloads, description=f"multi-planet search: {search_job} candidates, "
+                     "first signal masked", config=cfg, priority=2, prefers_gpu=True, max_attempts=4)
+    log(f"{job_id}: {r['submitted']} stars ({r['added']} new)")
+    return r
+
+
+def multi_report(search_job="halo-search-v2", job_id=None, log=print):
+    """Second signals found after masking the first: independent ones (possible second
+    planets), secondary eclipses (evidence the first is an EB) and harmonics (aliases)."""
+    job_id = job_id or f"{search_job}-multi"
+    res = job_results(job_id)
+    if res.empty:
+        log("no results yet")
+        return res
+    first = job_results(search_job).drop_duplicates("tic").set_index("tic")
+    res = res[res["disposition"].isin(["candidate", "likely_eb", "insufficient_events"])].copy()
+    res["P1"] = res["tic"].map(first["period"])
+    res["ratio"] = res["period"] / res["P1"]
+    for rel, g in res.groupby("relation"):
+        log(f"{rel}: {len(g)}")
+    ind = res[(res["relation"] == "independent") & (res["disposition"] == "candidate")]
+    for r in ind.sort_values("snr", ascending=False).to_dict("records")[:30]:
+        log(f"  TIC {r['tic']}: P1 {r['P1']:.4f} d, P2 {r['period']:.4f} d (ratio {r['ratio']:.3f}), "
+            f"depth {1e6 * r['depth']:.0f} ppm, SNR {r['snr']:.1f}")
+    return res
+
+
 def submit_null(coord, real_job="halo-search-v1", job_id=None, mode="invert", inventory_job="halo-inventory-v2",
                 log=print):
     """Null-test twin of a search job: the same stars and the same config, plus ``null=mode``

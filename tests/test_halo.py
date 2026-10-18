@@ -105,3 +105,26 @@ def test_search_with_builtin_null():
     row, _, _ = search(123, secs, {"rad": 0.9, "mass": 0.85}, TessSearchConfig(snr_min=9, with_null=True, max_gap_frac=0.5))
     assert row["disposition"] == "candidate"
     assert "null_snr" in row and row["null_snr"] < row["snr"] / 2
+
+
+def test_masked_search_finds_second_planet():
+    from lmc_transits.halo.search import search_masked
+    rng = np.random.default_rng(7)
+    secs = inject_box(_sectors(rng), period=3.217, t0=1501.3, depth=3e-3, duration=0.11)
+    secs = inject_box(secs, period=5.731, t0=1502.1, depth=2e-3, duration=0.13)
+    star = {"rad": 0.9, "mass": 0.85}
+    first, _, _ = search(123, secs, star, TessSearchConfig(snr_min=9))
+    assert abs(first["period"] - 3.217) < 0.01
+    star["mask"] = [{"period": first["period"], "t0": first["t0"], "duration": first["duration"]}]
+    row, _, _ = search_masked(123, secs, star, TessSearchConfig(snr_min=9, multi=2))
+    assert abs(row["period"] - 5.731) < 0.02
+    assert row["relation"] == "independent" and row["disposition"] == "candidate"
+    assert row["signals"][0]["relation"] == "independent"
+
+
+def test_masked_search_flags_secondary_eclipse():
+    from lmc_transits.halo.search import relation
+    m = [{"period": 2.0, "t0": 60000.0, "duration": 0.1}]
+    assert relation({"period": 2.0001, "t0": 60001.0}, m) == "secondary_eclipse"
+    assert relation({"period": 1.0, "t0": 60000.3}, m) == "harmonic_x2"
+    assert relation({"period": 3.01, "t0": 60000.3}, m) == "independent"     # 3:2-ish resonance is real
