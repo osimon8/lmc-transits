@@ -479,7 +479,8 @@ def ledger(search_job="halo-search-v1", out=None, log=print):
         L.append(f"| {r['object_id']} | {r['source_id']} | {r['period']:.5f} | {r['snr']:.1f} | {r['depth'] * 1e3:.2f} | "
                  f"{r['stage']} | {str(r['reason']).replace('|', '/')} |")
     text = "\n".join(L) + "\n"
-    out = Path(out) if out else Path(__file__).resolve().parents[3] / "docs" / "candidates.md"
+    name = "candidates.md" if search_job == "halo-search-v1" else f"candidates-{search_job}.md"
+    out = Path(out) if out else Path(__file__).resolve().parents[3] / "docs" / name
     out.write_text(text)
     log(f"ledger: {len(c)} candidates, {len(unexplained)} unexplained, "
         + (f"{len(after_vet)} after vetting, {len(after_null)} after the null test" if len(vt) else "not vetted") + f" -> {out}")
