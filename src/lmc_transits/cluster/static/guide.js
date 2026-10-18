@@ -173,6 +173,9 @@ function candidateStory(r, tab) {
     if (P > 15.2) s.push(`Periods above ~15 days have few transits per sector and more false alarms from slow noise.`);
     if (flags.length) s.push(`Flags: ${flags.map((f) => `<b>${esc(f)}</b> (${esc(FLAG_HELP[f] || "")})`).join("; ")}.`);
     else s.push(`No vetting flags were raised by the search.`);
+    const firstFail = (vd.tests || []).find((t) => t.verdict === "fail");
+    if (firstFail) s.push(`<b>Deep vetting rejected it</b>: ${esc(VET_TEST[firstFail.test] || firstFail.test)}: ${esc(firstFail.reason)} (Vetting tab).`);
+    else if (r.vet) s.push(`Deep vetting: <b>${esc(r.vet)}</b> (Vetting tab).`);
   } else if (tab === "sky" || tab === "orbit") {
     const pop = x.population;
     s.push(`This star is tagged <b>${esc(pop || "unclassified")}</b>${x.v_toomre ? `, moving at ${num(x.v_toomre, 0)} km/s relative to the disc's rotation` : ""}${x.ecc != null ? ` on an orbit of eccentricity ${num(x.ecc, 2)}` : ""}${x.lz != null ? ` (angular momentum L<sub>z</sub> = ${num(x.lz, 0)} kpc km/s${x.lz < 0 ? ", retrograde" : ""})` : ""}.`);
