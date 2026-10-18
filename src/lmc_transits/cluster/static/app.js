@@ -63,6 +63,7 @@ const routes = [
   [/^#\/job\/(.+)$/, jobView, "overview"],
   [/^#\/candidates$/, candidates, "candidates"],
   [/^#\/sky(?:\/([^/]+))?(?:\/(\d+))?(?:\/(globe|inside|galaxy))?$/, skyPage, "sky"],
+  [/^#\/guide(?:\/([A-Za-z0-9._-]+))?$/, guidePage, "guide"],
 ];
 function route() {
   clearInterval(timer);
@@ -76,7 +77,7 @@ function route() {
       current = () => fn(...m.slice(1).map((x) => (x === undefined ? undefined : decodeURIComponent(x))));
       current();
       // pages that poll on their own (or shouldn't be re-rendered under the user) are excluded
-      if (fn !== candidates && fn !== skyPage) timer = setInterval(() => current(), 5000);
+      if (fn !== candidates && fn !== skyPage && fn !== guidePage) timer = setInterval(() => current(), 5000);
       return;
     }
   }
@@ -120,7 +121,7 @@ function jobRow(j, admin) {
   const c = j.counts, disp = j.dispositions || {};
   const ds = Object.entries(disp).map(([k, v]) => `<span class="pill ${esc(k)}">${esc(k)} ${int(v)}</span>`).join(" ")
     + knownSummary(j.candidates_known);
-  return `<tr class="click" onclick="location.hash='#/job/${encodeURIComponent(j.id)}'">
+  return `<tr class="click" title="${esc(Guide.jobShort(j))}" onclick="location.hash='#/job/${encodeURIComponent(j.id)}'">
     <td><b>${esc(j.id)}</b><div class="muted">${esc(j.kind)}${j.description ? " · " + esc(j.description) : ""}</div></td>
     <td><span class="pill ${esc(j.status)}">${esc(j.status)}</span></td>
     <td>${progress(c, j.total)}<div class="muted">${int(c.done || 0)} / ${int(j.total)} tasks${c.failed ? ` · <span style="color:var(--bad)">${int(c.failed)} failed</span>` : ""}</div></td>
@@ -167,6 +168,7 @@ async function overview() {
     <div class="card"><div class="k">Stars searched, 24 h</div><div class="v">${int(objs24)}</div><div class="s">across all jobs</div></div>
     <div class="card"><div class="k">Candidates</div><div class="v">${int(cands)}</div><div class="s"><a href="#/candidates">review →</a></div></div>
   </div>
+  ${nowRunning(d.jobs)}
   <div class="panel"><h2>Jobs</h2>${d.jobs.length ? `<table><thead><tr><th>Job</th><th>Status</th><th>Progress</th><th>Results</th><th></th></tr></thead><tbody>${d.jobs.map((j) => jobRow(j, admin)).join("")}</tbody></table>` : '<div class="empty">No jobs yet. Submit one with <span class="mono">lmc halo …</span> or <span class="mono">lmc sim submit</span>.</div>'}</div>
   <div class="panel"><h2>Workers</h2>${d.workers.length ? `<table><thead><tr><th>Worker</th><th>State</th><th>Slots</th><th>Running</th><th>Done 24h</th><th>CPU / mem</th><th>GPU</th><th>Code</th><th></th></tr></thead><tbody>${d.workers.map((w) => workerRow(w, admin, d.code_version)).join("")}</tbody></table>` : '<div class="empty">No workers have connected yet. Start one with <span class="mono">lmc worker</span>.</div>'}</div>
   <div class="grid two">
@@ -175,6 +177,18 @@ async function overview() {
   </div>`;
   $("#view").innerHTML = html;
   drawThroughput(d.throughput);
+}
+
+// What the cluster is doing right now, in words.
+function nowRunning(jobs) {
+  const act = jobs.filter((j) => j.status === "active" && ((j.counts.pending || 0) + (j.counts.leased || 0)) > 0);
+  const body = act.length ? act.map((j) => {
+    const left = (j.counts.pending || 0) + (j.counts.leased || 0);
+    return `<div class="now"><a href="#/job/${encodeURIComponent(j.id)}"><b>${esc(j.id)}</b></a>
+      <span class="muted">${int(j.counts.done || 0)} / ${int(j.total)} done · ${int(j.counts.leased || 0)} running · ${int(left)} left</span>
+      <div>${esc(Guide.jobShort(j))}</div></div>`;
+  }).join("") : '<div class="muted">Nothing queued: the workers are idle.</div>';
+  return `<div class="panel"><h2>Happening now <a class="muted" style="font-size:13px;font-weight:normal" href="#/guide">how the search works →</a></h2>${body}</div>`;
 }
 
 function drawThroughput(rows) {
@@ -221,10 +235,13 @@ async function jobView(id) {
       ${admin ? `${j.status === "active" ? `<button class="btn" onclick="act('/api/jobs/${encodeURIComponent(j.id)}/action',{action:'pause'})">Pause</button>` : `<button class="btn" onclick="act('/api/jobs/${encodeURIComponent(j.id)}/action',{action:'resume'})">Resume</button>`}
       <button class="btn" onclick="act('/api/jobs/${encodeURIComponent(j.id)}/action',{action:'retry'})">Retry failed</button>` : ""}
     </div>
-    <h2 style="margin-top:16px">Config</h2><pre>${esc(JSON.stringify(j.config, null, 2))}</pre>
   </div>
-  <div class="panel"><h2>Running (${j.running.length})</h2>${j.running.length ? `<table><thead><tr><th>Task</th><th>Worker</th><th>Started</th><th>Attempt</th></tr></thead><tbody>
-    ${j.running.map((r) => `<tr><td class="mono">${esc(r.id)}</td><td>${esc(r.worker_id)}</td><td>${ago(r.started)}</td><td>${r.attempts}</td></tr>`).join("")}</tbody></table>` : '<div class="empty">Nothing running.</div>'}</div>
+  <div class="panel"><h2>What this job does</h2>${Guide.jobInfo(j)}</div>
+  <div class="panel"><h2>Running (${j.running.length})</h2>${j.running.length ? `<table><thead><tr><th>Working on</th><th>Worker</th><th>Started</th><th>Attempt</th><th>Task</th></tr></thead><tbody>
+    ${j.running.map((r) => `<tr><td>${esc(r.what || "")}</td><td>${esc(r.worker_id)}</td><td>${ago(r.started)}</td><td>${r.attempts}</td><td class="mono muted">${esc(r.id)}</td></tr>`).join("")}</tbody></table>` : '<div class="empty">Nothing running.</div>'}</div>
+  <div class="panel"><h2>Just finished</h2>${(j.recent || []).length ? `<table><thead><tr><th>Worked on</th><th>Outcome</th><th>Worker</th><th>Took</th><th>Finished</th></tr></thead><tbody>
+    ${j.recent.map((r) => `<tr><td>${esc(r.what || "")}</td><td>${r.results.length ? r.results.map((x) => `<span class="pill ${esc(x.disposition)}">${esc(x.disposition)}</span>${x.snr != null ? ` SNR ${num(x.snr, 1)}` : ""}${x.period != null ? ` · P ${num(x.period, 3)} d` : ""}`).join("<br>") : '<span class="muted">nothing found (noise)</span>'}</td>
+      <td>${esc(r.worker_id || "")}</td><td>${dur(r.runtime_s)}</td><td>${ago(r.finished)}</td></tr>`).join("")}</tbody></table>` : '<div class="empty">Nothing finished yet.</div>'}</div>
   <div class="panel"><h2>Failed (${j.failures.length})</h2>${j.failures.length ? j.failures.map((f) => `<details><summary class="mono">${esc(f.id)} · ${esc(f.worker_id || "")} · ${ago(f.finished)} · ${esc((f.error || "").trim().split("\n").pop().slice(0, 160))}</summary><pre>${esc(f.error)}</pre></details>`).join("") : '<div class="empty">No failures.</div>'}</div>
   ${j.retrying.length ? `<div class="panel"><h2>Waiting to retry (${j.retrying.length})</h2>${j.retrying.map((f) => `<details><summary class="mono">${esc(f.id)} · attempt ${f.attempts} · ${esc((f.error || "").trim().split("\n").pop().slice(0, 160))}</summary><pre>${esc(f.error)}</pre></details>`).join("")}</div>` : ""}`;
 }
@@ -243,7 +260,10 @@ async function candidates() {
   let d;
   try { d = await api(`/api/results?${p}`); } catch (e) { $("#view").innerHTML = `<div class="panel">${esc(e.message)}</div>`; return; }
   const opts = (vals, cur) => vals.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("");
+  let helpOpen = false;
+  try { helpOpen = localStorage.getItem("lmc_results_help") === "1"; } catch {}
   $("#view").innerHTML = `
+  <details class="panel info" ${helpOpen ? "open" : ""} ontoggle="try{localStorage.setItem('lmc_results_help',this.open?'1':'0')}catch{}"><summary><b>What am I looking at?</b></summary>${Guide.RESULTS_HELP}</details>
   <div class="panel">
     <div class="filters">
       <select id="f-job">${opts([["", "All jobs"], ...jobs.map((j) => [j.id, j.id])], candState.job)}</select>
@@ -367,7 +387,9 @@ function showResult(r) {
   };
   const show = (t) => {
     document.querySelectorAll("#dtabs button").forEach((b) => b.classList.toggle("on", b.dataset.t === t));
-    panes[t]($("#dpane"));
+    const pane = $("#dpane");
+    pane.innerHTML = `<div id="dhelp">${Guide.helpBox(Guide.HELP[t] || "", Guide.candidateStory(r, t))}</div><div id="dbody"></div>`;
+    panes[t]($("#dbody"));
   };
   document.querySelectorAll("#dtabs button").forEach((b) => (b.onclick = () => show(b.dataset.t)));
   show("lc");
@@ -605,4 +627,51 @@ async function skyPage(job, sid, mode) {
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("#drawer").classList.add("hidden"); });
 
 renderAuth();
+// ---------------------------------------------------------------- guide
+async function guidePage(doc) {
+  if (doc) {
+    $("#view").innerHTML = `<div class="panel guide doc"><a href="#/guide">← Guide</a><div id="docbody" class="muted">loading…</div></div>`;
+    try {
+      const md = await (await fetch(`/api/docs/${encodeURIComponent(doc)}`)).text();
+      let html = window.marked ? marked.parse(md) : `<pre>${esc(md)}</pre>`;
+      // links between docs stay inside the dashboard
+      html = html.replace(/href="(?:\.\/)?([A-Za-z0-9._-]+)\.md(#[^"]*)?"/g, (m, name) => `href="#/guide/${name}"`);
+      $("#docbody").className = "";
+      $("#docbody").innerHTML = html;
+    } catch (e) { $("#docbody").textContent = `Could not load ${doc}: ${e.message}`; }
+    return;
+  }
+  $("#view").innerHTML = Guide.guideIndexHTML(await guideStats());
+  try {
+    const d = await api("/api/docs");
+    $("#doclist").innerHTML = `<ul>${d.docs.map((n) => `<li><a href="#/guide/${encodeURIComponent(n)}">${esc(n)}</a></li>`).join("")}</ul>`;
+  } catch (e) { $("#doclist").textContent = e.message; }
+}
+
+// Live numbers for the Guide's pipeline steps.
+async function guideStats() {
+  const out = {};
+  try {
+    const ov = await api("/api/overview");
+    const by = Object.fromEntries(ov.jobs.map((j) => [j.id, j]));
+    const s = by["halo-search-v1"];
+    const inv = by["halo-inventory-v2"];
+    if (inv) out.inventory = `${int(inv.counts.done || 0)} / ${int(inv.total)} batches`;
+    if (s) {
+      out.search = `${int(s.total)} stars → ${int((s.dispositions || {}).candidate || 0)} candidates`;
+      const k = s.candidates_known || {};
+      const unexplained = (k.new || 0) + (k.known_host || 0);
+      if (Object.keys(k).length) out.known = `${int(unexplained)} unexplained`;
+    }
+    const n = by["halo-search-v1-null-invert"];
+    if (n) out.null = `${int(n.counts.done || 0)} / ${int(n.total)} stars`;
+    const q = async (p) => (await api(`/api/results?job=halo-search-v1&disposition=candidate&limit=1&${p}`)).total;
+    const [nv, sp] = await Promise.all([q("vet=fail"), q("known=new&vet=pass"), ]);
+    const sw = await q("known=new&vet=warn");
+    out.vet = `${int(nv)} candidates rejected`;
+    out.shortlist = `${int(sp + sw)} left (${int(sp)} clean, ${int(sw)} with warnings)`;
+  } catch {}
+  return out;
+}
+
 route();

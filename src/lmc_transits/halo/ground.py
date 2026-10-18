@@ -12,10 +12,18 @@ to dip by several percent to mimic it shows clearly. The test is therefore much 
 convicting a neighbour than at confirming the target. Stars brighter than r ~ 12.5
 saturate (flagged points are dropped).
 
-Ephemeris: the TESS period is extrapolated over up to ~7 years of ZTF data, so the fold
-is refined on a small grid around it (+-4e-4 in period, +-0.15 d in phase). That search
-has its own look-elsewhere effect (~1e4 trials, noise maxima ~ SNR 4-4.5): a refined
-detection only counts at SNR >= 6; at the unrefined TESS ephemeris, SNR >= 4.
+Systematics: ZTF has frame-level errors (a bad zero point dims every star in an exposure
+together). Each light curve is divided by the per-exposure median of comparison stars of
+similar brightness 60-160" away, so a dip has to belong to one star, not the frame.
+
+Ephemeris: verdicts use the fold at the TESS ephemeris only (one trial per star, so no
+look-elsewhere penalty). A refined fold (small grid in period and phase, for when the
+TESS period is extrapolated over years) is recorded for information but not trusted: on
+noisy, correlated data the grid finds spurious dips.
+
+Verdicts compare depths: a neighbour only counts if it dips by roughly what it would need
+to (0.3-3x) to make the TESS signal, and the target only "shows" the dip if the depth is
+0.4-2.5x the TESS depth (it can be deeper than in TESS, where neighbours dilute it).
 """
 
 from __future__ import annotations
@@ -61,18 +69,38 @@ def ztf_lightcurve(ra, dec, refresh=False):
     return df
 
 
-def _prepare(df):
-    """Relative flux per ZTF object (each oid is one field/CCD/band; normalise separately)."""
+def _prepare(df, common=None):
+    """Relative flux per ZTF object (each oid is one field/CCD/band; normalise separately),
+    divided by the comparison stars' per-exposure common mode when given."""
     df = df[(df["catflags"] == 0) & np.isfinite(df["mag"])]
     n = df.groupby("oid")["mag"].transform("size")
     df = df[n >= 50]
     if not len(df):
         return None
     f = 10 ** (-0.4 * (df["mag"] - df.groupby("oid")["mag"].transform("median")))
+    df = df.assign(f=f.values, key=list(zip(df["filtercode"], np.round(df["mjd"].values, 5))))
+    if common is not None and len(common):
+        cm = df["key"].map(common)
+        df = df.assign(f=df["f"] / cm.fillna(1.0).values, corrected=cm.notna().values)
     # Robust per-oid scatter, used as each point's error (ZTF's magerr underestimates red noise).
-    resid = f - 1
-    s = resid.abs().groupby(df["oid"]).transform("median") * 1.4826
-    return df.assign(f=f.values, s=np.maximum(s.values, 1e-4))
+    s = (df["f"] - 1).abs().groupby(df["oid"]).transform("median") * 1.4826
+    return df.assign(s=np.maximum(s.values, 1e-4))
+
+
+def common_mode(dfs):
+    """Per-exposure median relative flux of comparison-star light curves:
+    {(filtercode, mjd): factor}, from exposures where at least 2 of them were measured."""
+    parts = []
+    for df in dfs:
+        d = _prepare(df) if df is not None and len(df) else None
+        if d is not None:
+            parts.append(d[["key", "f"]])
+    if not parts:
+        return {}
+    a = pd.concat(parts)
+    g = a.groupby("key")["f"]
+    m = g.median()[g.size() >= 2]
+    return m.to_dict()
 
 
 def _depth(t, y, s, P, t0, dur):
@@ -87,14 +115,14 @@ def _depth(t, y, s, P, t0, dur):
     return float(d), float(e), int(inn.sum())
 
 
-def measure(df, P, t0_mjd, dur, refine=True):
+def measure(df, P, t0_mjd, dur, refine=True, common=None):
     """Depth (+-err) of a dip at the ephemeris in one star's ZTF light curve, at the TESS
     ephemeris and refined. Returns a dict."""
-    d = _prepare(df) if df is not None and len(df) else None
+    d = _prepare(df, common) if df is not None and len(df) else None
     if d is None:
         return {"n_points": 0}
     t, y, s = d["mjd"].values, d["f"].values, d["s"].values
-    out = {"n_points": int(len(t)), "mag_r": float(df.loc[df["filtercode"] == "zr", "mag"].median()) if (df["filtercode"] == "zr").any() else None}
+    out = {"n_points": int(len(t)), "frac_corrected": float(d["corrected"].mean()) if "corrected" in d else 0.0, "mag_r": float(df.loc[df["filtercode"] == "zr", "mag"].median()) if (df["filtercode"] == "zr").any() else None}
     dep, err, n = _depth(t, y, s, P, t0_mjd, dur)
     out.update(depth=dep, err=err, n_in=n, snr=dep / err if err and np.isfinite(err) else np.nan)
     if refine:
@@ -116,43 +144,55 @@ def measure(df, P, t0_mjd, dur, refine=True):
 
 
 def detected(m):
-    return (np.isfinite(m.get("snr", np.nan)) and m["snr"] >= 4) or (np.isfinite(m.get("snr_refined", np.nan)) and m["snr_refined"] >= 6)
+    """A dip at the TESS ephemeris: SNR >= 5 from at least 5 in-transit points."""
+    return np.isfinite(m.get("snr", np.nan)) and m["snr"] >= 5 and m.get("n_in", 0) >= 5
 
 
-def ztf_test(target, neighbours, P, t0_mjd, dur, depth_tess, g_target):
+def ztf_test(target, neighbours, P, t0_mjd, dur, depth_tess, g_target, comparisons=()):
     """target: (ra, dec) at the ZTF epoch; neighbours: [{source_id, ra, dec, g, sep}] within
-    30" that are bright enough to matter. Returns a verdict dict with per-star measurements."""
+    30" that are bright enough to matter; comparisons: [(ra, dec)] of comparison stars for
+    the common-mode correction. Returns a verdict dict with per-star measurements."""
     ra, dec = target
     if dec < ZTF_DEC_MIN:
         return _verdict("ztf", "n/a", "south of ZTF's sky (dec < -31)")
-    mt = measure(ztf_lightcurve(ra, dec), P, t0_mjd, dur)
+    common = common_mode([ztf_lightcurve(a, b) for a, b in comparisons])
+    mt = measure(ztf_lightcurve(ra, dec), P, t0_mjd, dur, common=common)
     stars = [{"source_id": "target", "sep": 0.0, "g": g_target, **mt}]
     for n in neighbours:
-        m = measure(ztf_lightcurve(n["ra"], n["dec"]), P, t0_mjd, dur)
+        m = measure(ztf_lightcurve(n["ra"], n["dec"]), P, t0_mjd, dur, common=common)
         # Eclipse depth this neighbour would need to produce the TESS dip, ignoring PSF
         # weighting (an underestimate for distant neighbours).
-        need = depth_tess * (1 + 10 ** (-0.4 * (n["g"] - g_target))) / 10 ** (-0.4 * (n["g"] - g_target))
-        stars.append({"source_id": str(n["source_id"]), "sep": float(n["sep"]), "g": float(n["g"]), "needed_depth": float(need), **m})
-    nums = {"stars": [{k: (None if isinstance(v, float) and not np.isfinite(v) else v) for k, v in s.items()} for s in stars]}
+        fr = 10 ** (-0.4 * (n["g"] - g_target))
+        stars.append({"source_id": str(n["source_id"]), "sep": float(n["sep"]), "g": float(n["g"]),
+                      "needed_depth": float(depth_tess * (1 + fr) / fr), **m})
+    nums = {"n_comparison_exposures": len(common),
+            "stars": [{k: (None if isinstance(v, float) and not np.isfinite(v) else v) for k, v in s.items()} for s in stars]}
     if mt.get("n_points", 0) == 0:
         return _verdict("ztf", "n/a", "no usable ZTF data for the target (saturated or not covered)", **nums)
-    hits = [s for s in stars[1:] if s.get("n_points") and detected(s) and s.get("depth_refined", s.get("depth", 0)) > 0]
-    on_target = detected(mt) and (mt.get("depth_refined") or mt.get("depth") or 0) > 0
+    hits = [s for s in stars[1:] if s.get("n_points") and detected(s) and 0.3 <= s["depth"] / s["needed_depth"] <= 3]
+    on_target = detected(mt) and 0.4 <= mt["depth"] / depth_tess <= 2.5
+    excluded = (mt.get("n_in", 0) >= 5 and np.isfinite(mt.get("err", np.nan))
+                and mt["depth"] + 3 * mt["err"] < 0.4 * depth_tess)
+    t_txt = f"target {100 * mt.get('depth', np.nan):+.2f}% +- {100 * mt.get('err', np.nan):.2f}% vs TESS {100 * depth_tess:.2f}%"
+    if np.isfinite(mt.get("depth", np.nan)) and mt["depth"] < -3 * mt["err"]:
+        # A significant *brightening* at the ephemeris: the photometry is not trustworthy
+        # here (saturation, crowding, systematics), so neither a dip nor its absence counts.
+        return _verdict("ztf", "n/a", f"ZTF photometry of the target unreliable here (a {100 * -mt['depth']:.2f}% "
+                        f"brightening at the ephemeris, {-mt['depth'] / mt['err']:.0f} sigma)", **nums)
     if hits and not on_target:
-        h = max(hits, key=lambda s: s.get("snr_refined", s.get("snr", 0)))
-        dep = h.get("depth_refined", h.get("depth"))
+        h = max(hits, key=lambda s: s["snr"])
         return _verdict("ztf", "fail", f"ZTF sees the dip on Gaia DR3 {h['source_id']} ({h['sep']:.1f}\" away, G={h['g']:.1f}): "
-                        f"{100 * dep:.1f}% deep (SNR {h.get('snr_refined', h.get('snr')):.0f}; it would need ~{100 * h['needed_depth']:.0f}%), "
-                        f"and not on the target ({100 * (mt.get('depth') or 0):+.2f}% +- {100 * (mt.get('err') or 0):.2f}%)", **nums)
+                        f"{100 * h['depth']:.1f}% deep (SNR {h['snr']:.0f}; it would need ~{100 * h['needed_depth']:.0f}%); {t_txt}", **nums)
+    if excluded:
+        return _verdict("ztf", "fail", f"ZTF rules out the dip on the target ({t_txt}): it comes from another star", **nums)
     if on_target and not hits:
-        dep = mt.get("depth_refined") or mt.get("depth")
-        return _verdict("ztf", "pass", f"ZTF sees the dip on the target ({100 * dep:.2f}% vs TESS {100 * depth_tess:.2f}%, "
-                        f"SNR {max(mt.get('snr', 0) or 0, mt.get('snr_refined', 0) or 0):.1f}) and on none of {len(stars) - 1} neighbours", **nums)
+        return _verdict("ztf", "pass", f"ZTF sees the dip on the target ({t_txt}, SNR {mt['snr']:.1f}) and on none of "
+                        f"{len(stars) - 1} neighbours", **nums)
     if on_target and hits:
-        return _verdict("ztf", "warn", "ZTF sees dips on the target and on a neighbour", **nums)
-    lim = (mt.get("err") or np.nan) * 3
-    return _verdict("ztf", "n/a", f"ZTF too shallow to see it (3-sigma limit {100 * lim:.2f}% vs TESS depth {100 * depth_tess:.2f}%); "
-                    f"no neighbour dips either", **nums)
+        return _verdict("ztf", "warn", f"ZTF sees the dip on the target and on a neighbour ({t_txt})", **nums)
+    if detected(mt):
+        return _verdict("ztf", "warn", f"ZTF sees a dip on the target at the ephemeris but of the wrong depth ({t_txt})", **nums)
+    return _verdict("ztf", "n/a", f"ZTF not sensitive enough to tell ({t_txt}); no neighbour dips", **nums)
 
 
 def ztf_check(search_job="halo-search-v1", statuses=None, workers=6, log=print):
@@ -169,7 +209,7 @@ def ztf_check(search_job="halo-search-v1", statuses=None, workers=6, log=print):
     if statuses:
         kn = kn[kn["status"].isin(statuses)]
     full = job_results(search_job, columns=["object_id", "period", "t0", "duration", "depth"]).drop_duplicates("object_id")
-    c = kn.merge(full, on="object_id")
+    c = kn[["object_id", "source_id", "status"]].merge(full, on="object_id")
     targets = build_targets(log=lambda *a: None).set_index("source_id")
     nb = pd.read_parquet(config.DATA_DIR / "catalogs" / "near_gaia_all_r160.parquet")
     path = d / "ztf.json"
@@ -187,23 +227,29 @@ def ztf_check(search_job="halo-search-v1", statuses=None, workers=6, log=print):
         dec = t["dec"] + t["pmdec"] * dt / 3.6e6
         g = float(t["phot_g_mean_mag"])
         near = nb[(nb["sid"] == sid) & (nb["sep"] < 30) & (nb["g"] < g + 5)].sort_values("g").head(6)
+        comp = nb[(nb["sid"] == sid) & (nb["sep"] > 60) & ((nb["g"] - g).abs() < 2)].sort_values("sep").head(6)
+        comps = [(float(n["ra"]) + (n["pmra"] if pd.notna(n["pmra"]) else 0) * dt / 3.6e6 / np.cos(np.radians(n["dec"])),
+                  float(n["dec"]) + (n["pmdec"] if pd.notna(n["pmdec"]) else 0) * dt / 3.6e6) for n in comp.to_dict("records")]
         neigh = [{"source_id": str(int(n["source_id"])), "ra": float(n["ra"]) + (n["pmra"] if pd.notna(n["pmra"]) else 0) * dt / 3.6e6 / np.cos(np.radians(n["dec"])),
                   "dec": float(n["dec"]) + (n["pmdec"] if pd.notna(n["pmdec"]) else 0) * dt / 3.6e6, "g": float(n["g"]), "sep": float(n["sep"])}
                  for n in near.to_dict("records") if pd.notna(n["g"])]
         try:
-            v = ztf_test((float(ra), float(dec)), neigh, float(r["period"]), float(r["t0"]), float(r["duration"]), float(r["depth"]), g)
-        except Exception as e:
-            v = _verdict("ztf", "n/a", f"ZTF query failed: {type(e).__name__}: {str(e)[:80]}")
+            v = ztf_test((float(ra), float(dec)), neigh, float(r["period"]), float(r["t0"]), float(r["duration"]), float(r["depth"]), g, comps)
+        except Exception as e:      # not cached: retried on the next run
+            log(f"  TIC {key}: {type(e).__name__}: {str(e)[:100]}")
+            return key, None
         return key, v
     rows = c.to_dict("records")
     log(f"ZTF check of {len(rows)} candidates ({sum(str(int(r['object_id'])) in done for r in rows)} cached)…")
     with ThreadPoolExecutor(workers) as ex:
         for i, (k, v) in enumerate(ex.map(one, rows)):
-            done[k] = v
+            if v is not None:
+                done[k] = v
             if (i + 1) % 25 == 0:
                 path.write_text(json.dumps(done))
                 log(f"  {i + 1}/{len(rows)}")
     path.write_text(json.dumps(done))
     counts = pd.Series([v["verdict"] for v in done.values()]).value_counts().to_dict()
-    log(f"ZTF check: {counts} -> {path}")
+    missing = len(rows) - sum(str(int(r["object_id"])) in done for r in rows)
+    log(f"ZTF check: {counts}{f'; {missing} failed, re-run to retry' if missing else ''} -> {path}")
     return done

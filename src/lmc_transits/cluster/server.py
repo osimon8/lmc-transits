@@ -40,6 +40,34 @@ from .tasks import HANDLERS
 LEASE_S = float(os.environ.get("LMC_LEASE_S", 600))   # requeue a task if its worker is silent this long
 WORKER_ONLINE_S = 90   # dashboard shows a worker offline after this
 STATIC = Path(__file__).parent / "static"
+DOCS = Path(__file__).resolve().parents[3] / "docs"
+
+
+def payload_summary(kind, payload):
+    """One line on what a task works on, for the dashboard ("TIC 123 · accreted · 5 sectors")."""
+    try:
+        return _payload_summary(kind, json.loads(payload) if isinstance(payload, str) else payload)
+    except Exception:
+        return ""
+
+
+def _payload_summary(kind, p):
+    if kind == "tess_search":
+        st = p.get("stars") or []
+        if len(st) == 1:
+            s = st[0]
+            tm = f" · T={s['Tmag']:.1f}" if isinstance(s.get("Tmag"), (int, float)) else ""
+            return f"TIC {s.get('tic')} · {s.get('population', '?')} · {len(s.get('sectors') or [])} sectors{tm}"
+        return f"{len(st)} stars"
+    if kind == "tess_vet":
+        s, c = p.get("star", {}), p.get("cand", {})
+        return (f"TIC {s.get('tic')} · P={c.get('period', 0):.4f} d · SNR {c.get('snr', 0):.1f} · known: {c.get('known_status', '?')}"
+                f" · {len(p.get('neighbours') or [])} Gaia neighbours")
+    if kind == "tess_inventory":
+        return f"{len(p.get('stars') or [])} Gaia stars → TIC + TESS light curves"
+    if kind == "sim_search":
+        return f"{p.get('dataset', '')} objects {p.get('lo', '')}–{p.get('hi', '')}"
+    return ", ".join(f"{k}={v}" for k, v in list(p.items())[:3] if not isinstance(v, (list, dict)))
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SAFE = re.compile(r"^[A-Za-z0-9._-]+$")
 
@@ -334,13 +362,35 @@ def _routes(app):
                                         " WHERE job_id=? AND status='failed' ORDER BY finished DESC LIMIT 50", (job_id,))
         job["retrying"] = S.store.query("SELECT id, attempts, error FROM tasks WHERE job_id=? AND status='pending'"
                                         " AND error IS NOT NULL LIMIT 50", (job_id,))
-        job["running"] = S.store.query("SELECT id, worker_id, started, attempts FROM tasks WHERE job_id=?"
+        job["running"] = S.store.query("SELECT id, worker_id, started, attempts, payload FROM tasks WHERE job_id=?"
                                        " AND status='leased' ORDER BY started", (job_id,))
+        for r in job["running"]:
+            r["what"] = payload_summary(job["kind"], r.pop("payload"))
+        # The most recently finished tasks, with what they found.
+        recent = S.store.query("SELECT t.id, t.worker_id, t.finished, t.runtime_s, t.payload FROM tasks t"
+                               " WHERE t.job_id=? AND t.status='done' ORDER BY t.finished DESC LIMIT 12", (job_id,))
+        for r in recent:
+            r["what"] = payload_summary(job["kind"], r.pop("payload"))
+            res = S.store.query("SELECT object_id, disposition, snr, period FROM results WHERE task_id=? LIMIT 3", (r["id"],))
+            r["results"] = res
+        job["recent"] = recent
         st = S.store.query("SELECT COUNT(*) AS n, AVG(runtime_s) AS mean, MIN(started) AS t0, MAX(finished) AS t1,"
                            " SUM(json_extract(summary,'$.n_objects')) AS objs FROM tasks WHERE job_id=? AND status='done'",
                            (job_id,))[0]
         job["stats"] = st
         return job
+
+    @app.get("/api/docs")
+    def docs_index():
+        return {"docs": sorted(p.stem for p in DOCS.glob("*.md"))}
+
+    @app.get("/api/docs/{name}", response_class=PlainTextResponse)
+    def docs(name: str):
+        """The project's documentation (docs/*.md), for the dashboard's Guide page."""
+        p = DOCS / f"{name}.md"
+        if not SAFE.match(name) or not p.exists():
+            raise HTTPException(404, "no such document")
+        return p.read_text()
 
     @app.get("/api/results")
     def results(job: str | None = None, disposition: str | None = None, min_snr: float | None = None,

@@ -6,6 +6,7 @@
 <title>Transit Search Control</title>
 <link rel="stylesheet" href="/static/style.css">
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script type="importmap">
 { "imports": {
     "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -20,6 +21,7 @@
     <a href="#/" data-nav="overview">Overview</a>
     <a href="#/sky" data-nav="sky">Sky</a>
     <a href="#/candidates" data-nav="candidates">Results</a>
+    <a href="#/guide" data-nav="guide">Guide</a>
   </nav>
   <div class="meta">
     <span id="codever" class="muted"></span>
@@ -29,6 +31,7 @@
 <main id="view"></main>
 <div id="drawer" class="drawer hidden"></div>
 <div id="toast" class="toast hidden"></div>
+<script src="/static/guide.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>
