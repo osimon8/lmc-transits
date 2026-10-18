@@ -468,3 +468,26 @@ flagged. Sun-like stars in the LMC are at r ≈ 23, where Rubin's single-visit
 precision (several percent) is far worse than a giant planet's ~1% transit depth. That's why Track A (bright halo stars, TESS) became the
 active track, and why ω Cen and the Sagittarius dwarf are the better Rubin targets
 ([targets.md](targets.md)).
+
+## 2026-10-18 (afternoon): injection findings, safe releases
+
+- **inject-vet-v1 breakdown** (300 synthetic 0.4–1.5 R_J planets, 168 with event SNR ≥ 9):
+  26% of detectable injections failed at least one test. Two causes, both affecting real
+  candidates too:
+  - *physics* (12%): the planet radius was corrected for neighbours' light a second time
+    (SPOC/TESS-SPOC/TGLC light curves are already crowding-corrected), so 1 R_J planets
+    came out as 2–8 R_J "stars". Now judged on the measured radius; the neighbour-model
+    value is kept as `rp_rjup_if_diluted`.
+  - *events* (11%): per-transit errors ignored correlated noise, so constant transits
+    showed χ²/dof 2–4. Errors are now scaled by β, measured from box depths at random
+    out-of-transit times (`red_noise_beta`).
+  - Rerun under the new rules as **inject-vet-v2** (same seed, same planets).
+- **NaN proper motions** (truthy, so `pmra or 0` passed NaN on) broke the calibration ZTF
+  position for one TOI and would misplace the target in the pixel test. Fixed.
+- **TRICERATOPS** timed out on stars with 8+ sectors; capped at 4 sectors spread over the
+  data. TIC 241263685 (shortlist #1): FPP ≈ 1, likely false positive (V-shaped, RUWE 6.7).
+- **Dashboard:** findings page 500 (NaN in JSON) fixed for every endpoint; the sky view now
+  places control and calibration stars. Job ETAs from recent throughput. The Shortlist
+  lists the 18 strong halo-EB findings.
+- **Coordinator now runs released snapshots** (`scripts/release_coordinator.py`):
+  tests + smoke test on a DB copy before switching; first release e37a4e1a9a.
