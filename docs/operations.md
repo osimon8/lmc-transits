@@ -297,6 +297,32 @@ command. Details in [cluster.md](cluster.md#picking-up-after-an-interruption). I
 re-run `lmc halo run` (it skips finished work); workers and the coordinator restart
 themselves under systemd.
 
+## Alerts
+
+The coordinator can tell you when:
+- a job finishes;
+- a worker goes offline;
+- ≥ 10 tasks fail or retry within 10 minutes (at most one alert an hour);
+- a candidate that no catalogue explains passes vetting (pass or warn) in a science job.
+
+Calibration, injection and control jobs don't count as science jobs.
+
+Every alert goes into the event log on the Overview page. **Nothing is sent anywhere until
+you create `~/.config/lmc-transits/alerts.json`:**
+
+```json
+{"webhooks": ["https://ntfy.sh/<a-long-random-topic-name>"],
+ "events": ["job_done", "worker_offline", "failures", "candidate"]}
+```
+
+- **ntfy** (simplest; free phone app): pick a long random topic name, since anyone who
+  knows it can read it, and subscribe to it in the app.
+- **Discord**: a channel's webhook URL (`https://discord.com/api/webhooks/...`).
+- **Slack**: an incoming-webhook URL (`https://hooks.slack.com/services/...`).
+
+The file is read on every check (once a minute), so no restart is needed. Code:
+`src/lmc_transits/cluster/alerts.py`.
+
 ## Backups
 
 Irreplaceable: nothing yet. All inputs are public and re-downloadable, and the outputs

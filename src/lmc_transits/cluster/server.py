@@ -118,11 +118,20 @@ def create_app(data_dir=None, token=None, start_reaper=True, db_path=None):
 
 
 def _reaper():
+    from .alerts import Alerter
+    alerter, last_alert = None, 0.0
     while True:
         try:
             S.store.reap()
         except Exception as e:   # keep reaping even if one pass hits a locked db
             print("reaper:", e, file=sys.stderr)
+        if time.time() - last_alert > 60:
+            last_alert = time.time()
+            try:
+                alerter = alerter or Alerter(S.store, S.data_dir / "cluster" / "alerts_state.json", WORKER_ONLINE_S)
+                alerter.check()
+            except Exception as e:   # alerts must never take the coordinator down
+                print("alerts:", e, file=sys.stderr)
         time.sleep(max(1.0, min(30.0, LEASE_S / 2)))
 
 

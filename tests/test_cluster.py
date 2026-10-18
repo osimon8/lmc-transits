@@ -385,3 +385,35 @@ def test_job_eta_from_recent_throughput(tmp_path):
     assert abs(e["eta_s"] - left / 60 * 3600) < 60
     other = eta["b" if done_job == "a" else "a"]
     assert other["state"] == "waiting for workers" and other["behind"] == [done_job]
+
+
+def test_alerts_announce_once(tmp_path):
+    import json as _json
+    from lmc_transits.cluster.alerts import Alerter
+    st = Store(tmp_path / "c.sqlite")
+    st.register_worker("w1", "h", {})
+    st.submit("old", "sleep", [{"i": 0}])
+    t = st.claim("w1", ["sleep"], 1, 0, 60)[0]
+    st.complete(t["id"], "w1", None, {}, [], 0.1, "v1")
+    cfg = tmp_path / "alerts.json"
+    cfg.write_text(_json.dumps({"webhooks": ["https://example.invalid/topic"]}))
+    sent = []
+    a = Alerter(st, tmp_path / "state.json", config_path=cfg, sender=lambda u, ti, m: sent.append(ti))
+    assert a.check() == []                       # history isn't announced
+    st.submit("new", "sleep", [{"i": 1}])
+    t = st.claim("w1", ["sleep"], 1, 0, 60)[0]
+    st.complete(t["id"], "w1", None, {}, [], 0.1, "v1")
+    assert sent == [] and len(a.check()) == 1 and sent == ["Job finished: new"]
+    b = Alerter(st, tmp_path / "state.json", config_path=cfg, sender=lambda u, ti, m: sent.append(ti))
+    assert b.check() == []                       # a restart doesn't repeat it
+
+
+def test_alerts_without_config_send_nothing(tmp_path):
+    from lmc_transits.cluster.alerts import Alerter
+    st = Store(tmp_path / "c.sqlite")
+    sent = []
+    a = Alerter(st, tmp_path / "state.json", config_path=tmp_path / "none.json", sender=lambda *x: sent.append(x))
+    st.submit("j", "sleep", [{"i": 0}])
+    t = st.claim("w", ["sleep"], 1, 0, 60)[0]
+    st.complete(t["id"], "w", None, {}, [], 0.1, "v1")
+    assert len(a.check()) == 1 and sent == []    # logged as an event, not sent

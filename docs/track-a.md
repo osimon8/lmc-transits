@@ -180,6 +180,39 @@ flagged `likely_eb`:
 **Downloads** now come from the AWS open-data bucket (`stpubdata`, us-east-1) with MAST
 as fallback: 1.75× faster from home, and fast and free from EC2 in us-east-1.
 
+## Multi-planet and single-transit searches (2026-10-18)
+
+**Multi-planet** (`lmc halo multi --job halo-search-v2`, job `<search>-multi`). BLS reports
+one signal per star. This job re-searches only the stars whose first signal is a candidate,
+with that signal's transits cut out (± 1 duration), and keeps looking for up to 2 more
+signals (`TessSearchConfig.multi`, `search_masked`). Each new signal is classified against
+the masked ones (`relation`):
+- `independent`: a possible second planet. Near-resonant ratios (3:2, 2:1 within a few
+  percent) stay independent: real systems have them.
+- `secondary_eclipse`: same period, half a period later. The first signal is then an
+  eclipsing binary.
+- `harmonic_xN` / `subharmonic_xN` / `same_period`: an alias of the masked signal.
+
+Only candidates are re-searched, so it costs a few percent of the full search. The calibration
+TOIs get the same treatment (`calib-search-v2-multi`): known multi-planet systems should
+come back as `independent`. `--report` lists the results.
+
+**Single transits** (`lmc halo single`, job `halo-single-v1`). Planets with periods longer
+than ~20 days transit once or twice in TESS data, which BLS can't use. This search
+(`search_single`, CPU only, no BLS):
+- runs box-shaped dip searches of 1.5, 3, 6 and 12 hours over each sector, after a 1.5-day
+  detrending window (so 12-hour transits survive);
+- measures each box's significance in units of the robust scatter of all boxes in that
+  sector and duration, so red noise calibrates itself per sector;
+- runs the same search for **brightenings** on the same star: a real dip must beat the
+  largest bump by 1.5×. Noise and systematics make both;
+- `--report` then drops dips that **several stars show at the same time** (≥ 3 stars within
+  ± 6 h: spacecraft systematics such as momentum dumps and scattered light) and dips that
+  belong to the star's periodic BLS signal.
+
+What survives is a list of single events for vetting and, eventually, a period estimate
+from the transit shape and the star's density.
+
 ## Not done yet
 
 - **Occurrence rates**: combine the v2 candidate lists, vetting, the null-test reliability
