@@ -40,6 +40,8 @@ class TessSearchConfig:
     plot_snr_min: float = 9.0       # make diagnostic plots for anything above this
     # Null test: "invert" searches 2 - flux (dips become bumps, bumps become dips), so every
     # "detection" is noise or systematics with the same statistics as the real search.
+    # "scramble" shuffles the TESS orbits in time (scramble_orbits): it keeps dip-only
+    # systematics such as scattered light, which inversion turns into bumps.
     null: str = ""
     # v2: also search the inverted light curve in the same task and record its best signal
     # (null_snr, null_period, null_disposition): a per-star noise reference for free.
@@ -134,19 +136,57 @@ def pipeline_config(cfg: TessSearchConfig, df):
         vet=vet, min_points=200, max_gap_frac=cfg.max_gap_frac, alias_refit=cfg.alias_refit)
 
 
-def null_transform(sectors, mode):
+def null_transform(sectors, mode, seed=0):
     """Sector list transformed for a null test (see TessSearchConfig.null)."""
     if not mode:
         return sectors
     if mode == "invert":
         # Fluxes are relative (median 1), so 2 - f mirrors each sector about its median.
         return [(sector, t, 2.0 - f, e, exptime) for sector, t, f, e, exptime in sectors]
+    if mode == "scramble":
+        return scramble_orbits(sectors, seed)
     raise ValueError(f"unknown null mode {mode!r}")
+
+
+def scramble_orbits(sectors, seed=0, min_gap=0.5):
+    """Kepler DR25 / LEO-Vetter-style scrambling: split each sector into its TESS orbits
+    (at its largest gap), shuffle the orbits across the star's timeline, and lay them out
+    again with the original gap pattern. Periodic transits lose their ephemeris (each orbit
+    moves by a non-multiple of the period); orbit-phase systematics such as scattered light
+    at the start of an orbit stay where they are, which inversion can't preserve."""
+    segs = []
+    for sector, t, f, e, exptime in sectors:
+        o = np.argsort(t)
+        t, f, e = t[o], f[o], e[o]
+        d = np.diff(t)
+        cut = [0, len(t)]
+        if len(d) and d.max() > min_gap:
+            k = int(np.argmax(d)) + 1
+            cut = [0, k, len(t)]
+        for a, b in zip(cut[:-1], cut[1:]):
+            if b - a > 1:
+                segs.append((sector, t[a:b], f[a:b], e[a:b], exptime))
+    if len(segs) < 2:
+        return sectors
+    slots = sorted(seg[1][0] for seg in segs)
+    rng = np.random.default_rng(seed)
+    order = rng.permutation(len(segs))
+    while len(segs) > 1 and np.all(order == np.arange(len(segs))):
+        order = rng.permutation(len(segs))
+    segs_by_start = sorted(segs, key=lambda sg: sg[1][0])
+    out, prev_end = [], -np.inf
+    for k, i in enumerate(order):
+        sector, t, f, e, exptime = segs_by_start[i]
+        start = max(slots[k], prev_end + 0.2)
+        tt = t - t[0] + start
+        prev_end = tt[-1]
+        out.append((sector * 100 + k, tt, f, e, exptime))   # unique pseudo-sector per orbit
+    return out
 
 
 def search(tic, sectors, star, cfg: TessSearchConfig):
     """Search one star. Returns (row dict, PreparedLC or None, BLSResult or None)."""
-    df = build_frame(tic, null_transform(sectors, cfg.null), cfg)
+    df = build_frame(tic, null_transform(sectors, cfg.null, seed=int(tic)), cfg)
     if df is None:
         return {"object_id": int(tic), "disposition": "noise", "flags": "no_usable_data"}, None, None
     pcfg = pipeline_config(cfg, df)

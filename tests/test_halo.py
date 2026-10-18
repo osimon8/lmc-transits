@@ -215,3 +215,17 @@ def test_alias_refit_recovers_true_period():
     Pa, ta, fac, ma = _alias_refit(lc, k, half, m, np.nan, pcfg, None, None)
     assert abs(Pa - P) < 1e-6 and fac == 2.0 and "alias_x2" in ma["flags"]
     assert ma["snr"] > m["snr"]
+
+
+def test_scramble_breaks_ephemeris_keeps_noise():
+    from lmc_transits.halo.search import scramble_orbits
+    rng = np.random.default_rng(8)
+    secs = inject_box(_sectors(rng, n_sectors=3), period=3.217, t0=1501.3, depth=3e-3, duration=0.11)
+    sc = scramble_orbits(secs, seed=1)
+    assert len(sc) == 6                                     # 3 sectors x 2 orbits
+    t = np.concatenate([x[1] for x in sc])
+    assert np.all(np.diff(np.sort(t)) > 0)                  # no overlapping segments
+    row, _, _ = search(123, secs, {"rad": 0.9, "mass": 0.85}, TessSearchConfig(snr_min=9))
+    assert row["disposition"] == "candidate"
+    srow, _, _ = search(123, secs, {"rad": 0.9, "mass": 0.85}, TessSearchConfig(snr_min=9, null="scramble"))
+    assert srow["disposition"] != "candidate" or abs(srow["period"] - 3.217) > 0.01
