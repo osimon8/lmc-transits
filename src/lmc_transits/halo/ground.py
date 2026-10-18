@@ -153,14 +153,23 @@ def ztf_test(target, neighbours, P, t0_mjd, dur, depth_tess, g_target, compariso
     """target: (ra, dec) at the ZTF epoch; neighbours: [{source_id, ra, dec, g, sep}] within
     30" that are bright enough to matter; comparisons: [(ra, dec)] of comparison stars for
     the common-mode correction. Returns a verdict dict with per-star measurements."""
-    ra, dec = target
-    if dec < ZTF_DEC_MIN:
+    if target[1] < ZTF_DEC_MIN:
         return _verdict("ztf", "n/a", "south of ZTF's sky (dec < -31)")
-    common = common_mode([ztf_lightcurve(a, b) for a, b in comparisons])
-    mt = measure(ztf_lightcurve(ra, dec), P, t0_mjd, dur, common=common)
+    return ground_test("ztf", "ZTF", lambda ra, dec, star=None: ztf_lightcurve(ra, dec), target, neighbours, P, t0_mjd,
+                       dur, depth_tess, g_target, comparisons)
+
+
+def ground_test(name, label, fetch, target, neighbours, P, t0_mjd, dur, depth_tess, g_target, comparisons=()):
+    """The neighbour check with any ground-based survey: ``fetch(ra, dec, star)`` returns a
+    light curve in the ZTF layout (oid, mjd, mag, catflags, filtercode). ``star`` is the
+    neighbour/comparison dict (or None for the target), for fetchers that need more than a
+    position (e.g. proper motions)."""
+    ra, dec = target
+    common = common_mode([fetch(c[0], c[1], c[2] if len(c) > 2 else None) for c in comparisons])
+    mt = measure(fetch(ra, dec, None), P, t0_mjd, dur, common=common)
     stars = [{"source_id": "target", "sep": 0.0, "g": g_target, **mt}]
     for n in neighbours:
-        m = measure(ztf_lightcurve(n["ra"], n["dec"]), P, t0_mjd, dur, common=common)
+        m = measure(fetch(n["ra"], n["dec"], n), P, t0_mjd, dur, common=common)
         # Eclipse depth this neighbour would need to produce the TESS dip, ignoring PSF
         # weighting (an underestimate for distant neighbours).
         fr = 10 ** (-0.4 * (n["g"] - g_target))
@@ -169,7 +178,7 @@ def ztf_test(target, neighbours, P, t0_mjd, dur, depth_tess, g_target, compariso
     nums = {"n_comparison_exposures": len(common),
             "stars": [{k: (None if isinstance(v, float) and not np.isfinite(v) else v) for k, v in s.items()} for s in stars]}
     if mt.get("n_points", 0) == 0:
-        return _verdict("ztf", "n/a", "no usable ZTF data for the target (saturated or not covered)", **nums)
+        return _verdict(name, "n/a", f"no usable {label} data for the target (saturated or not covered)", **nums)
     hits = [s for s in stars[1:] if s.get("n_points") and detected(s) and 0.3 <= s["depth"] / s["needed_depth"] <= 3]
     on_target = detected(mt) and 0.4 <= mt["depth"] / depth_tess <= 2.5
     excluded = (mt.get("n_in", 0) >= 5 and np.isfinite(mt.get("err", np.nan))
@@ -178,22 +187,22 @@ def ztf_test(target, neighbours, P, t0_mjd, dur, depth_tess, g_target, compariso
     if np.isfinite(mt.get("depth", np.nan)) and mt["depth"] < -3 * mt["err"]:
         # A significant *brightening* at the ephemeris: the photometry is not trustworthy
         # here (saturation, crowding, systematics), so neither a dip nor its absence counts.
-        return _verdict("ztf", "n/a", f"ZTF photometry of the target unreliable here (a {100 * -mt['depth']:.2f}% "
+        return _verdict(name, "n/a", f"{label} photometry of the target unreliable here (a {100 * -mt['depth']:.2f}% "
                         f"brightening at the ephemeris, {-mt['depth'] / mt['err']:.0f} sigma)", **nums)
     if hits and not on_target:
         h = max(hits, key=lambda s: s["snr"])
-        return _verdict("ztf", "fail", f"ZTF sees the dip on Gaia DR3 {h['source_id']} ({h['sep']:.1f}\" away, G={h['g']:.1f}): "
+        return _verdict(name, "fail", f"{label} sees the dip on Gaia DR3 {h['source_id']} ({h['sep']:.1f}\" away, G={h['g']:.1f}): "
                         f"{100 * h['depth']:.1f}% deep (SNR {h['snr']:.0f}; it would need ~{100 * h['needed_depth']:.0f}%); {t_txt}", **nums)
     if excluded:
-        return _verdict("ztf", "fail", f"ZTF rules out the dip on the target ({t_txt}): it comes from another star", **nums)
+        return _verdict(name, "fail", f"{label} rules out the dip on the target ({t_txt}): it comes from another star", **nums)
     if on_target and not hits:
-        return _verdict("ztf", "pass", f"ZTF sees the dip on the target ({t_txt}, SNR {mt['snr']:.1f}) and on none of "
+        return _verdict(name, "pass", f"{label} sees the dip on the target ({t_txt}, SNR {mt['snr']:.1f}) and on none of "
                         f"{len(stars) - 1} neighbours", **nums)
     if on_target and hits:
-        return _verdict("ztf", "warn", f"ZTF sees the dip on the target and on a neighbour ({t_txt})", **nums)
+        return _verdict(name, "warn", f"{label} sees the dip on the target and on a neighbour ({t_txt})", **nums)
     if detected(mt):
-        return _verdict("ztf", "warn", f"ZTF sees a dip on the target at the ephemeris but of the wrong depth ({t_txt})", **nums)
-    return _verdict("ztf", "n/a", f"ZTF not sensitive enough to tell ({t_txt}); no neighbour dips", **nums)
+        return _verdict(name, "warn", f"{label} sees a dip on the target at the ephemeris but of the wrong depth ({t_txt})", **nums)
+    return _verdict(name, "n/a", f"{label} not sensitive enough to tell ({t_txt}); no neighbour dips", **nums)
 
 
 def ztf_check(search_job="halo-search-v1", statuses=None, workers=6, log=print, dispositions=("candidate",), out_name="ztf.json",

@@ -33,13 +33,17 @@ def _tests(report):
     return {t["test"]: t for t in (report or {}).get("tests", [])}
 
 
-def location(t, z):
-    """'target', 'neighbour' or 'undetermined', and why."""
+def location(t, z, a=None):
+    """'target', 'neighbour' or 'undetermined', and why (pixel/aperture/centroid tests, ZTF
+    and ATLAS)."""
     pix, ap, cen = t.get("pixels", {}), t.get("aperture", {}), t.get("centroid", {})
     zv = (z or {}).get("verdict")
+    av = (a or {}).get("verdict")
     off = [n for n, x in (("pixels", pix), ("aperture", ap), ("centroid", cen)) if x.get("verdict") == "fail"]
     if zv == "fail":
         off.append("ztf")
+    if av == "fail":
+        off.append("atlas")
     if off:
         return "neighbour", "+".join(off)
     on = []
@@ -47,6 +51,8 @@ def location(t, z):
         on.append("pixels")
     if zv == "pass":
         on.append("ztf")
+    if av == "pass":
+        on.append("atlas")
     if on:
         return "target", "+".join(on)
     return "undetermined", ""
@@ -114,6 +120,8 @@ def build(coord, search_job="halo-search-v1", vet_job=None, log=print):
         zp = d / name
         if zp.exists():
             ztf.update(json.loads(zp.read_text()))
+    ap = d / "atlas_notable.json"
+    atl = json.loads(ap.read_text()) if ap.exists() else {}
     cols = ["object_id", "disposition", "flags", "period", "t0", "duration", "depth", "snr", "depth_odd", "depth_even",
             "odd_even_sigma", "sec_snr", "sec_depth", "ellip_snr", "ellip_amp", "n_events", "max_event_frac",
             "star_rad", "star_Teff", "star_Tmag", "star_population", "star_mh_gspspec", "star_alphafe_gspspec",
@@ -127,7 +135,8 @@ def build(coord, search_job="halo-search-v1", vet_job=None, log=print):
         rep = r["extra"]["report"]
         t = _tests(rep)
         z = ztf.get(str(tic))
-        loc, how = location(t, z)
+        a = atl.get(str(tic))
+        loc, how = location(t, z, a)
         s = full.loc[tic].to_dict() if tic in full.index else {}
         s["period"] = r["period"]
         P_true, pnote = true_period(s)
@@ -150,6 +159,7 @@ def build(coord, search_job="halo-search-v1", vet_job=None, log=print):
             "ra": float(tg["ra"]) if tg is not None else np.nan, "dec": float(tg["dec"]) if tg is not None else np.nan,
             "ruwe": t.get("gaia_rv", {}).get("ruwe"), "rv_variable": t.get("gaia_rv", {}).get("verdict") == "fail",
             "ztf": (z or {}).get("verdict"), "ztf_reason": (z or {}).get("reason"),
+            "atlas": (a or {}).get("verdict"), "atlas_reason": (a or {}).get("reason"),
             "pixels": t.get("pixels", {}).get("verdict"), "pixels_reason": t.get("pixels", {}).get("reason"),
             "files": rep.get("files", []), "vet_job": vet_job,
         })
