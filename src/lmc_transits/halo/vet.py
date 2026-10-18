@@ -44,9 +44,9 @@ MJUP_KG = 1.898e27
 
 @dataclass
 class VetTaskConfig:
-    cutout_size: int = 11            # TESScut cutout, pixels
+    cutout_size: int = 15            # TESScut cutout, pixels (+-147")
     max_pixel_sectors: int = 4       # difference images for at most this many sectors
-    neighbour_radius_arcsec: float = 126.0   # 6 pixels
+    neighbour_radius_arcsec: float = 160.0   # Gaia neighbours passed in (covers the cutout)
     max_eclipse_depth: float = 0.5   # deepest plausible eclipse for a contaminating EB
     window_days: float = 0.75
     bin_minutes: float = 10.0
@@ -499,7 +499,9 @@ def pixel_test(tic, ra, dec, gaia_target, neighbours, sector_list, period, t0, d
         year = epoch_year(np.nanmedian(cube_t))
         xs, ys = star_pixels(wcs, st, year)
         ny, nx = diff.shape
-        inside = (xs > -0.5) & (xs < nx - 0.5) & (ys > -0.5) & (ys < ny - 0.5)
+        # Stars just outside the cutout still put PSF wings into it, and an eclipsing star at
+        # the edge must be allowed to win the fit.
+        inside = (xs > -2) & (xs < nx + 1) & (ys > -2) & (ys < ny + 1)
         dx, dy, sigma = fit_direct(direct, xs[inside], ys[inside], rel_flux[inside])
         cand = np.flatnonzero(inside | (np.arange(len(xs)) == 0))
         fits_, free = locate_source(diff, err, xs[cand] + dx, ys[cand] + dy, sigma)
@@ -524,35 +526,51 @@ def pixel_test(tic, ra, dec, gaia_target, neighbours, sector_list, period, t0, d
                        "g": st["g"], "free": free})
     if not per_sector:
         return _verdict("pixels", "n/a", "no usable TESScut cutouts"), panels
-    # Combine sectors: total chi2 per star (stars missing from a sector's cutout are skipped there).
-    tot = {}
+    # Combine sectors: each star's chi2 improvement over the target, summed over the sectors
+    # where it is in the cutout (a star at the edge can drop out of some sectors' cutouts).
+    gain = {0: 0.0}
     for s in per_sector:
+        c_t = s["chi2"][list(s["cand"]).index(0)]
         for k, c, ok in zip(s["cand"], s["chi2"], s["possible"]):
-            if ok:
-                tot.setdefault(int(k), []).append(c)
+            if ok and k != 0:
+                gain[int(k)] = gain.get(int(k), 0.0) + (c_t - c)
     n_sec = len(per_sector)
-    full = {k: sum(v) for k, v in tot.items() if len(v) == n_sec} or {0: sum(tot.get(0, [0]))}
-    best = min(full, key=full.get)
-    dchi = full.get(0, np.inf) - full[best]
+    best = max(gain, key=gain.get)
+    dchi = gain[best]
     snr = float(np.sqrt(np.nansum([max(s["snr_target"], 0) ** 2 for s in per_sector])))
-    # Free-centroid offset from the target, in arcsec, weighted over sectors.
-    offs = [(np.hypot(s["free"][0] - s["target_xy"][0], s["free"][1] - s["target_xy"][1]) * PIXEL_ARCSEC,
-             np.hypot(s["free"][2], s["free"][3]) * PIXEL_ARCSEC) for s in per_sector if np.isfinite(s["free"][0])]
-    off, off_err = (np.average([o[0] for o in offs], weights=[1 / max(o[1], 1) ** 2 for o in offs]),
-                    1 / np.sqrt(np.sum([1 / max(o[1], 1) ** 2 for o in offs]))) if offs else (np.nan, np.nan)
+    # Free-centroid offset from the target, weighted over sectors. Errors get a 0.1 px floor:
+    # a Gaussian is not TESS's real PSF, and the cutout WCS is good to ~0.1 px at best.
+    offs = []
+    for s in per_sector:
+        if np.isfinite(s["free"][0]):
+            d = np.hypot(s["free"][0] - s["target_xy"][0], s["free"][1] - s["target_xy"][1])
+            e = np.hypot(np.hypot(s["free"][2], s["free"][3]), 0.1)
+            offs.append((d, e))
+    if offs:
+        w = np.array([1 / o[1] ** 2 for o in offs])
+        off_px = float(np.sum(w * [o[0] for o in offs]) / w.sum())
+        off_err_px = float(1 / np.sqrt(w.sum()))
+    else:
+        off_px = off_err_px = np.nan
+    off, off_err = off_px * PIXEL_ARCSEC, off_err_px * PIXEL_ARCSEC
     best_star = stars[best]
+    best_sep = float(best_star.get("sep", 0.0) or 0.0)
     nums = dict(n_sectors=n_sec, diff_snr=snr, best_source=str(best_star["source_id"]), best_is_target=best == 0,
-                dchi2_target_minus_best=float(dchi), centroid_offset_arcsec=float(off), centroid_offset_err_arcsec=float(off_err),
-                best_sep_arcsec=float(best_star.get("sep", 0.0) or 0.0), best_g=float(st["g"][best]) if np.isfinite(st["g"][best]) else None,
+                dchi2_target_minus_best=float(dchi), centroid_offset_arcsec=off, centroid_offset_err_arcsec=off_err,
+                best_sep_arcsec=best_sep, best_g=float(st["g"][best]) if np.isfinite(st["g"][best]) else None,
                 sectors=[s["sector"] for s in per_sector])
     if snr < 4:
         return _verdict("pixels", "n/a", f"difference image too faint to locate the source (SNR {snr:.1f})", **nums), panels
-    if best != 0 and dchi > 9:
-        return _verdict("pixels", "fail", f"the dimming star is Gaia DR3 {best_star['source_id']} "
-                        f"({best_star.get('sep', 0):.0f}\" away, G={st['g'][best]:.1f}), not the target (dchi2 {dchi:.0f})", **nums), panels
-    if best != 0 and dchi > 4:
-        return _verdict("pixels", "warn", f"a neighbour {best_star.get('sep', 0):.0f}\" away fits slightly better (dchi2 {dchi:.1f})", **nums), panels
-    return _verdict("pixels", "pass", f"difference image centred on the target (SNR {snr:.1f}; offset {off:.0f}\" +- {off_err:.0f}\")", **nums), panels
+    displaced = np.isfinite(off_px) and off_px > 3 * off_err_px
+    if displaced and off_px > 0.5 and best != 0 and dchi > 9 and best_sep > 0.5 * PIXEL_ARCSEC:
+        return _verdict("pixels", "fail", f"the dimming star is Gaia DR3 {best_star['source_id']} ({best_sep:.0f}\" away, "
+                        f"G={st['g'][best]:.1f}), not the target: centroid offset {off:.0f}\" +- {off_err:.0f}\"", **nums), panels
+    if displaced and off_px > 0.25:
+        return _verdict("pixels", "warn", f"difference-image centroid offset {off:.0f}\" +- {off_err:.0f}\" from the target", **nums), panels
+    close = [n for n in stars[1:] if (n.get("sep") or 999) < 0.5 * PIXEL_ARCSEC]
+    note = f"; {len(close)} Gaia star(s) within 10\" are unresolved by TESS" if close else ""
+    return _verdict("pixels", "pass", f"difference image centred on the target (SNR {snr:.1f}; offset {off:.0f}\" +- "
+                    f"{off_err:.0f}\"){note}", **nums), panels
 
 
 def pixel_figure(tic, panels, verdict):
@@ -568,8 +586,8 @@ def pixel_figure(tic, panels, verdict):
             ax.imshow(img, origin="lower", cmap="viridis" if i == 0 else "RdBu_r",
                       vmin=None if i == 0 else -v, vmax=None if i == 0 else v)
             g = np.nan_to_num(p["g"], nan=20)
-            ms = np.clip(14 - g, 1.5, 10)
-            ax.scatter(p["xs"][1:], p["ys"][1:], s=ms[1:] ** 2, facecolors="none", edgecolors="w", lw=0.7)
+            ms = np.clip(17 - g, 1.0, 9.0) * 2.2
+            ax.scatter(p["xs"][1:], p["ys"][1:], s=ms[1:] ** 2, facecolors="none", edgecolors="w", lw=0.8)
             ax.plot(p["xs"][0], p["ys"][0], "+", color="#00e5ff", ms=12, mew=2)
             if i and np.isfinite(p["free"][0]):
                 ax.plot(p["free"][0], p["free"][1], "x", color="#ff3b3b", ms=10, mew=2)
@@ -632,12 +650,13 @@ def events_figure(tic, lc, events, period, t0, dur, shape):
 # ---------------------------------------------------------------- catalogue-based tests
 
 def neighbour_test(neighbours, g_target, depth, contratio, cfg: VetTaskConfig):
+    neighbours = [n for n in neighbours if n.get("sep", 0) <= 126.0]     # 6 pixels
     """Which Gaia neighbours could produce the observed depth if they were eclipsing
     binaries? A neighbour's light reaches the aperture with a weight that falls with
     distance (Gaussian PSF of ~1 pixel, aperture ~2 pixels); its eclipse would have to be
     depth * (total flux) / (its flux in the aperture) deep."""
     if not neighbours:
-        return _verdict("neighbours", "pass", "no Gaia neighbours within 6 pixels", n_neighbours=0, n_can_mimic=0, can_mimic=[])
+        return _verdict("neighbours", "pass", "no Gaia neighbours within 6 pixels (126\")", n_neighbours=0, n_can_mimic=0, can_mimic=[])
     f_t = 1.0
     rows = []
     for n in neighbours:
@@ -664,7 +683,7 @@ def neighbour_test(neighbours, g_target, depth, contratio, cfg: VetTaskConfig):
         return _verdict("neighbours", "pass", f"no neighbour is bright enough to make a {depth * 1e6:.0f} ppm dip "
                         f"(would need > {100 * cfg.max_eclipse_depth:.0f}% eclipses)", **nums)
     b = mimic[0]
-    return _verdict("neighbours", "warn", f"{len(mimic)} neighbour(s) could mimic it; brightest: G={b['g']:.1f} at "
+    return _verdict("neighbours", "warn", f"{len(mimic)} neighbour(s) could mimic it; most capable: G={b['g']:.1f} at "
                     f"{b['sep_arcsec']:.0f}\" (needs {100 * b['eclipse_depth_needed']:.1f}% eclipses). The pixel test decides.", **nums)
 
 

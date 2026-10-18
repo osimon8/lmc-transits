@@ -344,10 +344,11 @@ def _routes(app):
 
     @app.get("/api/results")
     def results(job: str | None = None, disposition: str | None = None, min_snr: float | None = None,
-                q: str | None = None, known: str | None = None, sort: str = "snr",
+                q: str | None = None, known: str | None = None, vet: str | None = None, sort: str = "snr",
                 limit: int = Query(200, le=5000), offset: int = 0):
-        """Result rows, with the known-object check (``known``, ``known_detail``) joined in.
-        ``known`` filters on its status; "unchecked" selects rows the check hasn't seen."""
+        """Result rows, with the known-object check (``known``, ``known_detail``) and the deep
+        vetting (``vet``, ``vet_detail``) joined in. ``known`` / ``vet`` filter on their
+        status; "unchecked" selects rows the check hasn't seen."""
         where, args = [], []
         if job:
             where.append("r.job_id=?"); args.append(job)
@@ -362,16 +363,25 @@ def _routes(app):
             where.append("a.status IS NULL")
         elif known:
             where.append("a.status=?"); args.append(known)
+        if vet == "unchecked":
+            where.append("v.status IS NULL")
+        elif vet:
+            where.append("v.status=?"); args.append(vet)
         col = {"snr": "r.snr DESC", "period": "r.period", "depth": "r.depth DESC",
-               "object_id": "r.object_id"}.get(sort, "r.snr DESC")
+               "object_id": "r.object_id",
+               "vet": "CASE v.status WHEN 'pass' THEN 0 WHEN 'warn' THEN 1 WHEN 'fail' THEN 2 ELSE 3 END, r.snr DESC",
+               }.get(sort, "r.snr DESC")
         frm = (" FROM results r LEFT JOIN annotations a ON a.job_id=r.job_id AND a.object_id=r.object_id"
-               " AND a.kind='known'" + (" WHERE " + " AND ".join(where) if where else ""))
+               " AND a.kind='known' LEFT JOIN annotations v ON v.job_id=r.job_id AND v.object_id=r.object_id"
+               " AND v.kind='vet'" + (" WHERE " + " AND ".join(where) if where else ""))
         total = S.store.query("SELECT COUNT(*) AS n" + frm, args)[0]["n"]
-        rows = S.store.query("SELECT r.*, a.status AS known, a.detail AS known_detail" + frm +
+        rows = S.store.query("SELECT r.*, a.status AS known, a.detail AS known_detail, v.status AS vet,"
+                             " v.detail AS vet_detail" + frm +
                              f" ORDER BY {col} NULLS LAST LIMIT ? OFFSET ?", (*args, limit, offset))
         for r in rows:
             r["extra"] = json.loads(r["extra"] or "{}")
             r["known_detail"] = json.loads(r["known_detail"]) if r["known_detail"] else None
+            r["vet_detail"] = json.loads(r["vet_detail"]) if r["vet_detail"] else None
             if r["extra"].get("gaia_dr3") is not None:
                 r["extra"]["gaia_dr3"] = str(r["extra"]["gaia_dr3"])     # > 2**53: keep exact in JS
             if r["extra"].get("source_id") is not None:

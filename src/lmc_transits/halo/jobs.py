@@ -167,19 +167,15 @@ VET_STATUSES = ("new", "known_host", "known_pc", "known_binary", "known_variable
                 "contaminated", "systematic", "known_eb")
 
 
-def submit_vet(coord, search_job="halo-search-v1", job_id=None, inventory_job="halo-inventory-v2", statuses=VET_STATUSES,
-               dispositions=("candidate",), log=print):
-    """Deep vetting (halo/vet.py) of a search job's candidates, one task per candidate.
-
-    Needs the known-object check to have run (it selects by status and reuses its Gaia
-    cache). Every status is vetted by default: the already-explained ones (TOIs, known false
-    positives, contaminated) are the controls that show whether each test works.
-    """
+def vet_payloads(search_job="halo-search-v1", inventory_job="halo-inventory-v2", statuses=VET_STATUSES,
+                 dispositions=("candidate",), tics=None, gaia_info=True, log=print):
+    """One tess_vet payload per selected candidate (see submit_vet)."""
     from . import known
     from .search import BTJD_TO_MJD
-    job_id = job_id or f"{search_job}-vet-v1"
     kn = pd.read_parquet(config.DATA_DIR / "jobs" / search_job / "known.parquet")
     kn = kn[kn["status"].isin(statuses) & kn["disposition"].isin(dispositions)]
+    if tics is not None:
+        kn = kn[kn["object_id"].isin(tics)]
     full = job_results(search_job, columns=["object_id", "period", "t0", "duration", "depth", "snr", "disposition"])
     full = full.rename(columns={"disposition": "disp_full"}).drop_duplicates("object_id")
     c = kn[["object_id", "source_id", "status"]].merge(full, on="object_id", how="left")
@@ -188,9 +184,12 @@ def submit_vet(coord, search_job="halo-search-v1", job_id=None, inventory_job="h
     sids = c["source_id"].astype("int64").values
     ra = targets.loc[sids, "ra"].values
     dec = targets.loc[sids, "dec"].values
-    nb = known.gaia_neighbours(sids, ra, dec, 126.0, log=log)
-    info = known.gaia_star_info(sids, log=log)
-    src = info[info["item"] == "source"].drop_duplicates("sid").set_index("sid")
+    nb = known.gaia_neighbours(sids, ra, dec, 160.0, log=log)
+    if gaia_info:
+        info = known.gaia_star_info(sids, log=log)
+        src = info[info["item"] == "source"].drop_duplicates("sid").set_index("sid")
+    else:
+        src = pd.DataFrame()
     payloads = []
     for r in c.to_dict("records"):
         tic, sid = int(r["object_id"]), int(r["source_id"])
@@ -220,7 +219,130 @@ def submit_vet(coord, search_job="halo-search-v1", job_id=None, inventory_job="h
         cand = {"period": float(r["period"]), "t0_btjd": float(r["t0"]) - BTJD_TO_MJD, "duration": float(r["duration"]),
                 "depth": float(r["depth"]), "snr": float(r["snr"]), "known_status": r["status"]}
         payloads.append({"star": star, "cand": cand, "gaia": gaia, "neighbours": neighbours})
+    return payloads
+
+
+def submit_vet(coord, search_job="halo-search-v1", job_id=None, inventory_job="halo-inventory-v2", statuses=VET_STATUSES,
+               dispositions=("candidate",), log=print):
+    """Deep vetting (halo/vet.py) of a search job's candidates, one task per candidate.
+
+    Needs the known-object check to have run (it selects by status and reuses its Gaia
+    cache). Every status is vetted by default: the already-explained ones (TOIs, known false
+    positives, contaminated) are the controls that show whether each test works.
+    """
+    job_id = job_id or f"{search_job}-vet-v1"
+    payloads = vet_payloads(search_job, inventory_job, statuses, dispositions, log=log)
     res = coord.submit(job_id, "tess_vet", payloads, description=f"deep vetting of {search_job} candidates",
-                       config={"cutout_size": 11, "max_pixel_sectors": 4}, priority=3, max_attempts=4)
+                       config={"cutout_size": 15, "max_pixel_sectors": 4}, priority=3, max_attempts=4)
     log(f"{job_id}: {res['submitted']} candidates ({res['added']} new)")
     return res
+
+
+SNR_BINS = [9, 10, 12, 15, 20, 30, 50, 1e9]
+PERIOD_BINS = [0.5, 1, 2, 5, 10, 15.2, 20.01]
+
+
+def null_stats(real_job="halo-search-v1", null_job=None, log=print):
+    """Compare a search job with its null-test twin (inverted light curves).
+
+    Both jobs searched the same stars with the same settings; every "candidate" in the
+    null job is noise or systematics. Counts are compared in SNR x period bins, outside
+    the period pile-ups flagged by the known-object check (the same ranges for both):
+
+        reliability(bin) = 1 - N_null(bin) / N_real(bin)     (clipped to 0..1)
+
+    the Kepler DR25 definition (Thompson et al. 2018). Inverted light curves reproduce
+    noise and systematics that are symmetric in flux; dip-only artefacts aren't, so this
+    reliability is an upper limit. Returns (per-bin table, null results by TIC, ranges).
+    """
+    null_job = null_job or f"{real_job}-null-invert"
+    meta = json.loads((config.DATA_DIR / "jobs" / real_job / "known_meta.json").read_text())
+    ranges = [tuple(r[:2]) for r in meta["systematic_ranges"]]
+    cols = ["object_id", "snr", "period", "disposition"]
+    real = job_results(real_job, columns=cols).drop_duplicates("object_id")
+    null = job_results(null_job, columns=cols).drop_duplicates("object_id")
+    common = set(real["object_id"]) & set(null["object_id"])
+    real, null = real[real["object_id"].isin(common)], null[null["object_id"].isin(common)]
+    log(f"null test: {len(common)} stars searched in both jobs")
+
+    def bins(df):
+        d = df[df["disposition"] == "candidate"].copy()
+        d["pileup"] = [any(lo <= p < hi for lo, hi in ranges) for p in d["period"]]
+        d = d[~d["pileup"]]
+        d["snr_bin"] = pd.cut(d["snr"], SNR_BINS, right=False)
+        d["p_bin"] = pd.cut(d["period"], PERIOD_BINS, right=False)
+        return d.groupby(["snr_bin", "p_bin"], observed=False).size()
+    tab = pd.DataFrame({"real": bins(real), "null": bins(null)})
+    tab["reliability"] = (1 - tab["null"] / tab["real"].where(tab["real"] > 0)).clip(0, 1)
+    return tab, null.set_index("object_id"), ranges, len(common)
+
+
+def null_verdict(snr, period, tic, tab, null_by_tic, ranges):
+    """The null test for one candidate: reliability of its SNR x period bin, and what the
+    star's own inverted light curve produced."""
+    from .vet import _verdict
+    sb = pd.cut([snr], SNR_BINS, right=False)[0]
+    pb = pd.cut([period], PERIOD_BINS, right=False)[0]
+    row = tab.loc[(sb, pb)] if (sb, pb) in tab.index else None
+    rel = float(row["reliability"]) if row is not None and pd.notna(row["reliability"]) else np.nan
+    n_null = int(row["null"]) if row is not None else 0
+    n_real = int(row["real"]) if row is not None else 0
+    own = null_by_tic.loc[tic] if tic in null_by_tic.index else None
+    own_snr = float(own["snr"]) if own is not None and pd.notna(own["snr"]) else np.nan
+    own_disp = str(own["disposition"]) if own is not None else None
+    in_pileup = any(lo <= period < hi for lo, hi in ranges)
+    nums = dict(reliability=rel, n_null_bin=n_null, n_real_bin=n_real, snr_bin=str(sb), period_bin=str(pb),
+                own_null_snr=own_snr, own_null_disposition=own_disp, in_pileup=in_pileup)
+    if in_pileup:
+        return _verdict("null", "fail", "period inside an instrumental pile-up", **nums)
+    if np.isfinite(rel) and rel < 0.5:
+        return _verdict("null", "fail", f"noise alone gives {n_null} such signals for our {n_real} in this SNR/period "
+                        f"bin (reliability {rel:.2f})", **nums)
+    own_bad = np.isfinite(own_snr) and own_snr >= 0.8 * snr and own_disp in ("candidate", "likely_eb")
+    if own_bad:
+        return _verdict("null", "warn", f"this star's inverted light curve gives a comparable signal (SNR {own_snr:.1f})", **nums)
+    if np.isfinite(rel) and rel < 0.9:
+        return _verdict("null", "warn", f"reliability {rel:.2f} in this SNR/period bin ({n_null} null vs {n_real} real)", **nums)
+    return _verdict("null", "pass", f"reliability {rel:.2f} in this bin ({n_null} null vs {n_real} real); "
+                    f"own inverted light curve SNR {own_snr:.1f}", **nums)
+
+
+def vet_report(coord, search_job="halo-search-v1", vet_job=None, null_job=None, log=print):
+    """Combine the deep-vetting job and the null test into one verdict per candidate, store
+    it as 'vet' annotations on the search job, and write jobs/<search_job>/vetting.parquet
+    and null_test.csv."""
+    from .vet import combine
+    vet_job = vet_job or f"{search_job}-vet-v1"
+    rows = fetch_results(coord, vet_job)
+    log(f"{vet_job}: {len(rows)} vetted candidates")
+    try:
+        tab, null_by_tic, ranges, n_common = null_stats(search_job, null_job, log)
+    except Exception as e:      # no null job yet
+        log(f"null test unavailable: {e}")
+        tab = None
+    kn = pd.read_parquet(config.DATA_DIR / "jobs" / search_job / "known.parquet").set_index("object_id")
+    out, ann = [], []
+    for r in rows:
+        rep = r["extra"]["report"]
+        tests = [t for t in rep["tests"] if t["test"] != "null"]
+        if tab is not None:
+            tests.append(null_verdict(r["snr"], r["period"], int(r["object_id"]), tab, null_by_tic, ranges))
+        verdict = combine(tests)
+        status = kn["status"].get(int(r["object_id"]))
+        out.append({"object_id": int(r["object_id"]), "known": status, "verdict": verdict, "snr": r["snr"], "period": r["period"],
+                    "depth": r["depth"], **{f"{t['test']}": t["verdict"] for t in tests},
+                    "reasons": " | ".join(f"{t['test']}: {t['reason']}" for t in tests if t["verdict"] in ("fail", "warn"))})
+        ann.append({"object_id": int(r["object_id"]), "status": verdict,
+                    "detail": {"tests": tests, "files": rep.get("files", []), "vet_job": vet_job, "events": rep.get("events", [])}})
+    for i in range(0, len(ann), 500):
+        coord.post(f"/api/jobs/{search_job}/annotations", json={"kind": "vet", "rows": ann[i:i + 500]})
+    df = pd.DataFrame(out)
+    d = config.DATA_DIR / "jobs" / search_job
+    df.to_parquet(d / "vetting.parquet")
+    if tab is not None:
+        tab.to_csv(d / "null_test.csv")
+        log("null test (candidates outside pile-ups), real vs null by SNR and period:")
+        log(tab.to_string())
+    if len(df):
+        log(df.groupby(["known", "verdict"]).size().unstack(fill_value=0).to_string())
+    return df

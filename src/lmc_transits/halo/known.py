@@ -332,21 +332,24 @@ def simbad_info(sids, refresh=False, log=print):
         out = []
         for i in range(0, len(ids), 300):
             names = ",".join(f"'Gaia DR3 {int(x)}'" for x in ids[i:i + 300])
-            q1 = f"""SELECT i.id AS gaia, b.main_id, b.otype, 'self' AS item, CAST(NULL AS VARCHAR(1)) AS child
+            q1 = f"""SELECT i.id AS gaia, b.main_id, b.otype
                      FROM ident AS i JOIN basic AS b ON b.oid = i.oidref WHERE i.id IN ({names})"""
-            q2 = f"""SELECT i.id AS gaia, c.main_id, c.otype, 'child' AS item, c.main_id AS child
+            q2 = f"""SELECT i.id AS gaia, c.main_id, c.otype
                      FROM ident AS i JOIN h_link AS h ON h.parent = i.oidref JOIN basic AS c ON c.oid = h.child
                      WHERE i.id IN ({names}) AND c.otype IN ('Pl', 'Pl?')"""
-            for q in (q1, q2):
+            for item, q in (("self", q1), ("child", q2)):
                 for attempt in range(3):
                     try:
-                        out.append(svc.search(q).to_table().to_pandas())
+                        df = svc.search(q).to_table().to_pandas()
+                        df["item"] = item
+                        out.append(df)
                         break
                     except Exception:
                         if attempt == 2:
                             raise
                         time.sleep(5)
-        df = pd.concat(out, ignore_index=True) if out else pd.DataFrame(columns=["gaia", "main_id", "otype", "item", "child"])
+        df = pd.concat(out, ignore_index=True) if out else pd.DataFrame(columns=["gaia", "main_id", "otype", "item"])
+        df = df.drop_duplicates(["gaia", "main_id", "item"])
         df["sid"] = df["gaia"].astype(str).str.extract(r"(\d+)")[0].map(int).astype("int64")
         return df.drop(columns=["gaia"])
     return cached_neighbours("simbad", sids, np.zeros(len(sids)), np.zeros(len(sids)), 0, fetch, refresh, log)
@@ -398,52 +401,32 @@ def gaia_eb_neighbours(stars, radius_arcsec, log=print):
     return df
 
 
+def gaia_neighbours(sids, ra, dec, radius_arcsec, refresh=False, log=print):
+    """All Gaia DR3 sources within the radius of each star (for blend and pixel tests),
+    cached per star. Rows: sid (our star), source_id, ra, dec (epoch 2016.0), pmra, pmdec,
+    g, sep. Uses VizieR's copy of gaia_source (I/355/gaiadr3), which takes many cones in one
+    request and has proven more reliable than the Gaia archive's upload jobs."""
+    sids = np.asarray(sids, dtype=np.int64)
+    ra, dec = np.asarray(ra, float), np.asarray(dec, float)
+    cols = {"source_id": "Source", "ra": "RA_ICRS", "dec": "DE_ICRS", "pmra": "pmRA", "pmdec": "pmDE", "g": "Gmag"}
+
+    def fetch(ix):
+        v = vizier_neighbours(ra[ix], dec[ix], radius_arcsec, "I/355/gaiadr3", cols, log)
+        q = v["_q"].astype(int).values
+        v["sid"] = sids[ix][q]
+        v["sep"] = sep_arcsec(ra[ix][q], dec[ix][q], v["ra"].values.astype(float), v["dec"].values.astype(float))
+        v["source_id"] = v["source_id"].astype("int64")
+        v = v[v["source_id"] != v["sid"]]
+        return v.drop(columns="_q")
+    return cached_neighbours("gaia_all", sids, ra, dec, radius_arcsec, fetch, refresh, log)
+
+
 # VizieR cone-search catalogues: (catalogue, {our column: VizieR column}).
 CONE_CATALOGS = {
     "vsx": (VSX_CAT, {"name": "Name", "ra": "RAJ2000", "dec": "DEJ2000", "type": "Type", "period": "Period"}),
     "asassn": (ASASSN_CAT, {"name": "ID", "ra": "RAJ2000", "dec": "DEJ2000", "type": "Type", "period": "Per"}),
     "ztf": (ZTF_CAT, {"name": "ID", "ra": "RAJ2000", "dec": "DEJ2000", "type": "Type", "period": "Per"}),
 }
-
-
-def gaia_neighbours(sids, ra, dec, radius_arcsec, refresh=False, log=print):
-    """All Gaia DR3 sources within the radius of each star (for blend and pixel tests),
-    cached per star. Rows: sid (our star), source_id, ra, dec, pmra, pmdec, g, sep."""
-    from astropy.table import Table
-    from astroquery.gaia import Gaia
-    sids = np.asarray(sids, dtype=np.int64)
-    ra, dec = np.asarray(ra, float), np.asarray(dec, float)
-
-    def fetch(ix):
-        import tempfile
-        up = Table({"idx": np.arange(len(ix), dtype=np.int32), "ra": ra[ix], "dec": dec[ix]})
-        q = f"""SELECT c.idx, g.source_id, g.ra, g.dec, g.pmra, g.pmdec, g.phot_g_mean_mag AS g
-                FROM tap_upload.cands AS c JOIN gaiadr3.gaia_source AS g
-                  ON 1 = CONTAINS(POINT('ICRS', g.ra, g.dec), CIRCLE('ICRS', c.ra, c.dec, {radius_arcsec / 3600.0}))"""
-        log(f"  Gaia DR3 neighbours of {len(ix)} stars…")
-        out = []
-        with tempfile.TemporaryDirectory() as tmp:
-            for lo in range(0, len(ix), 100):
-                path = f"{tmp}/c{lo}.xml"
-                up[lo:lo + 100].write(path, format="votable", overwrite=True)
-                for attempt in range(3):
-                    try:
-                        df = Gaia.launch_job_async(q, upload_resource=path, upload_table_name="cands", verbose=False).get_results().to_pandas()
-                        break
-                    except Exception:
-                        if attempt == 2:
-                            raise
-                        time.sleep(5)
-                df.columns = [c.lower() for c in df.columns]
-                df["idx"] = df["idx"].astype(int) + lo
-                out.append(df)
-        df = pd.concat(out, ignore_index=True)
-        k = df["idx"].values
-        df["sid"] = sids[ix][k]
-        df["sep"] = sep_arcsec(ra[ix][k], dec[ix][k], df["ra"].values, df["dec"].values)
-        df = df[df["source_id"].astype("int64") != df["sid"]]
-        return df.drop(columns="idx")
-    return cached_neighbours("gaia_all", sids, ra, dec, radius_arcsec, fetch, refresh, log)
 
 
 def vizier_neighbours(ra2000, dec2000, radius_arcsec, catalog=VSX_CAT, columns=None, log=print):

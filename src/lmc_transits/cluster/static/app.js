@@ -135,6 +135,7 @@ function jobRow(j, admin) {
 // Known-object check summary of a job's candidates ("12 new · 40 known …").
 const KNOWN_LABEL = { new: "new", known_planet: "known planet", toi: "TOI", known_fp: "known FP", known_eb: "known EB",
   contaminated: "contaminated", known_host: "known host, new period", known_variable: "known variable",
+  known_pc: "candidate elsewhere", known_binary: "known binary",
   systematic: "systematic", unchecked: "not checked" };
 function knownPill(k) {
   if (!k) return '<span class="pill known unchecked">not checked</span>';
@@ -142,7 +143,7 @@ function knownPill(k) {
 }
 function knownSummary(kn) {
   if (!kn || !Object.keys(kn).length) return "";
-  const order = ["new", "known_host", "toi", "known_planet", "contaminated", "known_eb", "known_fp", "known_variable", "systematic"];
+  const order = ["new", "known_host", "known_pc", "toi", "known_planet", "contaminated", "known_eb", "known_fp", "known_binary", "known_variable", "systematic"];
   return `<div class="muted" style="margin-top:4px;font-size:12px">candidates: ${order.filter((k) => kn[k])
     .map((k) => `<span class="kdot k-${k}"></span>${int(kn[k])} ${esc(KNOWN_LABEL[k])}`).join(" · ")}</div>`;
 }
@@ -229,7 +230,7 @@ async function jobView(id) {
 }
 
 // ---------------------------------------------------------------- results / candidates
-let candState = { job: "", disposition: "candidate", known: "", min_snr: "", q: "", sort: "snr", offset: 0 };
+let candState = { job: "", disposition: "candidate", known: "", vet: "", min_snr: "", q: "", sort: "snr", offset: 0 };
 
 async function candidates() {
   const saved = sessionStorage.getItem("job");
@@ -248,26 +249,27 @@ async function candidates() {
       <select id="f-job">${opts([["", "All jobs"], ...jobs.map((j) => [j.id, j.id])], candState.job)}</select>
       <select id="f-disp">${opts([["", "Any disposition"], ["candidate", "candidate"], ["likely_eb", "likely_eb"], ["insufficient_events", "insufficient_events"]], candState.disposition)}</select>
       <select id="f-known" title="known-object check">${opts([["", "Any known status"], ...Object.entries(KNOWN_LABEL).map(([k, l]) => [k, l])], candState.known)}</select>
+      <select id="f-vet" title="deep vetting">${opts([["", "Any vetting"], ["pass", "vetting: pass"], ["warn", "vetting: warn"], ["fail", "vetting: fail"], ["unchecked", "not vetted"]], candState.vet)}</select>
       <input id="f-snr" type="number" step="0.5" placeholder="min SNR" value="${esc(candState.min_snr)}" style="width:100px">
       <input id="f-q" placeholder="id or flag contains…" value="${esc(candState.q)}">
-      <select id="f-sort">${opts([["snr", "Sort: SNR"], ["period", "Sort: period"], ["depth", "Sort: depth"], ["object_id", "Sort: id"]], candState.sort)}</select>
+      <select id="f-sort">${opts([["snr", "Sort: SNR"], ["period", "Sort: period"], ["depth", "Sort: depth"], ["object_id", "Sort: id"], ["vet", "Sort: vetting"]], candState.sort)}</select>
       <button class="btn" id="f-go">Apply</button>
       <span class="muted">${int(d.total)} rows${d.total > 200 ? " (showing 200)" : ""}</span>
     </div>
-    ${d.rows.length ? `<table><thead><tr><th>Object</th><th>Job</th><th>Disposition</th><th>SNR</th><th>Period (d)</th><th>Depth (ppt)</th><th>Duration (h)</th><th>Population</th><th>Known check</th><th>Flags</th></tr></thead><tbody>
+    ${d.rows.length ? `<table><thead><tr><th>Object</th><th>Job</th><th>Disposition</th><th>SNR</th><th>Period (d)</th><th>Depth (ppt)</th><th>Duration (h)</th><th>Population</th><th>Known check</th><th>Vetting</th><th>Flags</th></tr></thead><tbody>
     ${d.rows.map((r, i) => `<tr class="click" data-i="${i}">
       <td class="mono">${esc(r.extra.tic ? "TIC " + r.extra.tic : r.object_id)}</td><td class="muted">${esc(r.job_id)}</td>
       <td><span class="pill ${esc(r.disposition)}">${esc(r.disposition)}</span></td>
       <td>${num(r.snr, 1)}</td><td>${num(r.period, 4)}</td><td>${num(r.depth * 1000, 2)}</td><td>${num(r.duration * 24, 2)}</td>
-      <td>${esc(r.extra.population || "")}</td><td>${knownPill(r.known)}</td><td class="muted" style="max-width:260px">${esc(r.flags || "")}</td></tr>`).join("")}</tbody></table>`
+      <td>${esc(r.extra.population || "")}</td><td>${knownPill(r.known)}</td><td>${vetPill(r.vet)}</td><td class="muted" style="max-width:260px">${esc(r.flags || "")}</td></tr>`).join("")}</tbody></table>`
       : '<div class="empty">No results match.</div>'}
   </div>`;
   const apply = () => {
-    candState = { job: $("#f-job").value, disposition: $("#f-disp").value, known: $("#f-known").value, min_snr: $("#f-snr").value, q: $("#f-q").value, sort: $("#f-sort").value, offset: 0 };
+    candState = { job: $("#f-job").value, disposition: $("#f-disp").value, known: $("#f-known").value, vet: $("#f-vet").value, min_snr: $("#f-snr").value, q: $("#f-q").value, sort: $("#f-sort").value, offset: 0 };
     candidates();
   };
   $("#f-go").onclick = apply;
-  ["#f-job", "#f-disp", "#f-known", "#f-sort"].forEach((s) => ($(s).onchange = apply));
+  ["#f-job", "#f-disp", "#f-known", "#f-vet", "#f-sort"].forEach((s) => ($(s).onchange = apply));
   $("#f-q").onkeydown = (e) => { if (e.key === "Enter") apply(); };
   document.querySelectorAll("tr[data-i]").forEach((tr) => (tr.onclick = () => showResult(d.rows[+tr.dataset.i])));
 }
@@ -279,6 +281,29 @@ function matchTable(ms) {
       <td>${num(m.period, 5)}</td><td>${m.ratio ? `<b>${esc(m.ratio)}</b>` : "–"}</td><td>${num(m.sep_arcsec, 1)}</td></tr>`).join("")}</tbody></table>`;
 }
 
+function vetPill(v) {
+  if (!v) return '<span class="pill vet unchecked">–</span>';
+  return `<span class="pill vet v-${esc(v)}" title="deep vetting">${esc(v)}</span>`;
+}
+
+const VET_TEST = {
+  events: "Individual transits", halves: "First vs second half", shape: "Transit shape", aperture: "Aperture size (QLP)",
+  centroid: "Centroid shift (SPOC)", pixels: "Difference image (TESScut)", neighbours: "Neighbours that could mimic it",
+  gaia_rv: "Gaia binarity", null: "Null test (inverted light curves)",
+};
+
+function vetPane(r) {
+  const vd = r.vet_detail;
+  if (!vd) return '<div class="empty">Not vetted yet. Run <span class="mono">lmc halo vet</span> and <span class="mono">lmc halo vet-report</span> (docs/vetting.md).</div>';
+  const nums = (t) => Object.entries(t).filter(([k]) => !["test", "verdict", "reason", "can_mimic", "sectors"].includes(k))
+    .map(([k, v]) => `${esc(k)}=${esc(typeof v === "number" ? (Math.abs(v) >= 100 || Number.isInteger(v) ? Math.round(v) : v.toPrecision(3)) : v)}`).join(" · ");
+  const rows = vd.tests.map((t) => `<tr><td>${esc(VET_TEST[t.test] || t.test)}</td><td>${vetPill(t.verdict)}</td>
+    <td>${esc(t.reason)}<div class="muted mono" style="font-size:11px">${nums(t)}</div></td></tr>`).join("");
+  const imgs = (vd.files || []).map((f) => `<img src="/api/files/${encodeURIComponent(vd.vet_job)}/${encodeURIComponent(f)}" alt="${esc(f)}">`).join("");
+  return `<div class="note v-${esc(r.vet)}">Overall: <b>${esc(r.vet)}</b>. ${r.vet === "pass" ? "Every test passed or could not be run. Still not a planet: see docs/vetting.md for what is left (spectroscopy, statistical validation)." : r.vet === "warn" ? "No test failed, but some raise doubts (below)." : "At least one test failed: very likely not a planet on this star."}</div>
+    <table><thead><tr><th>Test</th><th>Verdict</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table>${imgs}`;
+}
+
 const KNOWN_HELP = {
   new: "No catalogue explains this signal. It still needs the remaining vetting steps (docs/known-objects.md).",
   known_planet: "This star hosts a confirmed planet at this period: a recovery, which validates the pipeline.",
@@ -288,6 +313,8 @@ const KNOWN_HELP = {
   contaminated: "A nearby catalogued variable/EB/TOI has a matching period: its light very likely leaks into our aperture.",
   known_host: "The star hosts a known planet or TOI, but at a different period: possibly an additional planet. Worth a close look.",
   known_variable: "The star is a catalogued (non-eclipsing) variable.",
+  known_pc: "Already listed as a planet candidate at this period outside the TOI process (a CTOI, a published TESS candidate list, Gaia, Kepler/K2 or SIMBAD).",
+  known_binary: "The star is a catalogued binary (Gaia DR3 orbit, or SIMBAD) at another period. A planet is still possible, but blends and companions need care.",
   systematic: "The period lies in a pile-up of the whole job's period distribution (e.g. TESS's 13.7-day orbit): very likely instrumental.",
 };
 
@@ -310,13 +337,14 @@ function showResult(r) {
     .map(([k, v]) => `<div>${esc(k)}</div><div class="mono">${esc(typeof v === "object" ? JSON.stringify(v) : v)}</div>`).join("");
   const dr = $("#drawer");
   dr.innerHTML = `<button class="btn small close" onclick="$('#drawer').classList.add('hidden')">Close</button>
-    <h2>${esc(x.tic ? "TIC " + x.tic : "Object " + r.object_id)} <span class="pill ${esc(r.disposition)}">${esc(r.disposition)}</span> ${r.disposition === "candidate" || r.known ? knownPill(r.known) : ""}</h2>
+    <h2>${esc(x.tic ? "TIC " + x.tic : "Object " + r.object_id)} <span class="pill ${esc(r.disposition)}">${esc(r.disposition)}</span> ${r.disposition === "candidate" || r.known ? knownPill(r.known) : ""} ${r.vet ? vetPill(r.vet) : ""}</h2>
     <div class="actions" style="margin-bottom:10px">${links.join(" · ")}</div>
     ${r.known ? `<div class="note k-${esc(r.known)}">${esc(KNOWN_HELP[r.known] || "")}</div>` : ""}
     <div class="tabs" id="dtabs">
       <button data-t="lc" class="on">Light curve</button>
       ${sid ? `<button data-t="sky">Sky position</button><button data-t="orbit">Galactic orbit</button><button data-t="real">Real sky</button>` : ""}
       <button data-t="known">Known objects${kd.matches ? ` (${kd.matches.length})` : ""}</button>
+      <button data-t="vet">Vetting${r.vet ? ` (${esc(r.vet)})` : ""}</button>
       <button data-t="details">Details</button>
     </div>
     <div id="dpane"></div>`;
@@ -324,6 +352,7 @@ function showResult(r) {
   const panes = {
     lc: (el) => { el.innerHTML = r.plot ? `<img src="/api/files/${encodeURIComponent(r.job_id)}/${encodeURIComponent(r.plot)}" alt="Diagnostic plot">` : '<div class="empty">No diagnostic plot for this object (plots are made for candidates and likely EBs with SNR ≥ 9).</div>'; },
     details: (el) => { el.innerHTML = `<div class="kv">${kv}</div>`; },
+    vet: (el) => { el.innerHTML = vetPane(r); },
     known: (el) => { el.innerHTML = `${matchTable(kd.matches)}<p class="muted" style="font-size:12px">Neighbour rows are listed only when their period matches ours (ratio n:m within 0.3%). Catalogues and rules: docs/known-objects.md.</p>`; },
     sky: (el) => drawerSky(el, r.job_id, sid, "globe"),
     orbit: (el) => drawerSky(el, r.job_id, sid, "galaxy"),
@@ -445,7 +474,7 @@ async function skyPage(job, sid, mode) {
     const by = v.opts.colorBy, c = v.counts || {};
     let items;
     if (by === "population") items = [["accreted", "accreted"], ["unclassified", "unclassified"], ["in_situ", "in situ"]];
-    else if (by === "known") items = [["new", "new"], ["known_host", "known host, new period"], ["toi", "TOI"], ["known_planet", "known planet"], ["contaminated", "contaminated"], ["known_eb", "known EB"], ["known_fp", "known FP"], ["known_variable", "known variable"], ["systematic", "systematic"], ["unchecked", "not checked"]];
+    else if (by === "known") items = [["new", "new"], ["known_host", "known host, new period"], ["toi", "TOI"], ["known_planet", "known planet"], ["contaminated", "contaminated"], ["known_eb", "known EB"], ["known_fp", "known FP"], ["known_pc", "candidate elsewhere"], ["known_binary", "known binary"], ["known_variable", "known variable"], ["systematic", "systematic"], ["unchecked", "not checked"]];
     else items = [["leased", `searching now (${int(c.running || 0)})`], ["candidate", `candidate (${int(c.candidate || 0)})`], ["likely_eb", `likely EB (${int(c.likely_eb || 0)})`], ["insufficient_events", `too few transits (${int(c.insufficient_events || 0)})`], ["done", `searched, nothing (${int(c.done || 0)})`], ["pending", `queued (${int(c.pending || 0)})`], ["none", `not searched (${int(c.none || 0)})`]];
     $("#sp-legend").innerHTML = items.map(([k, l]) => `<div><span class="sw" style="background:${Sky.cssColor(k)}"></span>${esc(l)}</div>`).join("")
       + `<div class="muted" style="margin-top:6px">${int(data.n)} halo stars · ${by === "known" ? "colour applies to candidates" : "hover a star for details, click to select"}</div>`;

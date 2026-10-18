@@ -125,6 +125,16 @@ def cmd_halo_null(args):
     submit_null(_coord(args), args.real_job, args.job, args.mode, args.inventory_job)
 
 
+def cmd_halo_vet(args):
+    from .halo.jobs import submit_vet
+    submit_vet(_coord(args), args.job, args.vet_job, args.inventory_job)
+
+
+def cmd_halo_vet_report(args):
+    from .halo.jobs import vet_report
+    vet_report(_coord(args), args.job, args.vet_job, args.null_job)
+
+
 def cmd_halo_known(args):
     from .halo.jobs import known_check
     cfg = {k: v for k, v in (("radius_arcsec", args.radius), ("period_tol", args.period_tol)) if v is not None}
@@ -238,6 +248,16 @@ def main(argv=None):
     x.add_argument("--mode", choices=["invert"], default="invert")
     x.add_argument("--inventory-job", default="halo-inventory-v2")
     x.set_defaults(fn=cmd_halo_null)
+    x = hs.add_parser("vet", help="submit deep vetting of a search job's candidates (needs `halo known` first)")
+    x.add_argument("--job", default="halo-search-v1", help="search job")
+    x.add_argument("--vet-job", help="default <job>-vet-v1")
+    x.add_argument("--inventory-job", default="halo-inventory-v2")
+    x.set_defaults(fn=cmd_halo_vet)
+    x = hs.add_parser("vet-report", help="combine deep vetting + null test into verdicts (dashboard 'Vetting')")
+    x.add_argument("--job", default="halo-search-v1", help="search job")
+    x.add_argument("--vet-job", help="default <job>-vet-v1")
+    x.add_argument("--null-job", help="default <job>-null-invert")
+    x.set_defaults(fn=cmd_halo_vet_report)
     x = hs.add_parser("known", help="known-object check: TOIs, known planets, EBs, variables, neighbours, pile-ups")
     x.add_argument("--job", default="halo-search-v1")
     x.add_argument("--refresh", action="store_true", help="re-download the catalogues")
