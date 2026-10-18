@@ -106,6 +106,13 @@ def to_ztf_layout(txt, g_mag=None):
     # Poor exposures (clouds, moon, saturation) are dropped by error, flags and 5-sigma depth.
     mag_star = -2.5 * np.log10(flux.clip(lower=1.0) / 3631e6)
     good = (df["err"] == 0) & (flux > 0) & (df["duJy"] > 0) & (df["duJy"] < 0.1 * flux) & (df["mag5sig"] > mag_star + 1.5)
+    # Outliers per filter/unit: ATLAS has occasional absurd fluxes (cosmic rays, satellite
+    # trails, bad frames). Clip brightenings beyond 5 robust sigma; keep dips down to half the
+    # flux, so real eclipses survive.
+    med = flux.where(good).groupby(oid).transform("median")
+    rel = flux / med
+    mad = (rel - 1).abs().where(good).groupby(oid).transform("median") * 1.4826
+    good &= (rel < 1 + 5 * mad.clip(lower=0.005)) & (rel > 0.5)
     return pd.DataFrame({"oid": oid, "mjd": df["MJD"], "mag": mag_star,
                          "catflags": np.where(good, 0, 1), "filtercode": "a" + df["F"].astype(str)})
 

@@ -56,3 +56,19 @@ def test_ztf_target_ruled_out(monkeypatch):
     monkeypatch.setattr(ground, "ztf_lightcurve", lambda ra, dec, refresh=False: lcs[(round(ra, 3), round(dec, 3))])
     v = ground.ztf_test((10.0, 20.0), [], 3.0, 59000.3, 0.1, 0.03, 13.0)
     assert v["verdict"] == "fail" and "rules out" in v["reason"]
+
+
+def test_atlas_layout_clips_spikes_but_keeps_dips():
+    from lmc_transits.halo import atlas
+    rng = np.random.default_rng(5)
+    n = 600
+    mjd = np.sort(rng.uniform(59000, 60000, n))
+    flux = 20000 * (1 + rng.normal(0, 0.01, n))
+    flux[10] = 3e12                      # absurd spike
+    flux[20] = 20000 * 0.9               # a 10% dip
+    rows = ["###MJD m dm uJy duJy F err chi/N RA Dec x y maj min phi apfit mag5sig Sky Obs"]
+    for i in range(n):
+        rows.append(f"{mjd[i]:.6f} 13.0 0.01 {flux[i]:.0f} 200 o 0 5.0 10 10 1 1 3 3 0 -0.4 18.5 19 02a{int(mjd[i])}o0001o")
+    df = atlas.to_ztf_layout("\n".join(rows))
+    assert df["catflags"].iloc[10] == 1 and df["catflags"].iloc[20] == 0
+    assert (df["catflags"] == 0).sum() > n - 20
