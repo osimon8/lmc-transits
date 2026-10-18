@@ -293,12 +293,15 @@ def null_verdict(snr, period, tic, tab, null_by_tic, ranges):
     in_pileup = any(lo <= period < hi for lo, hi in ranges)
     nums = dict(reliability=rel, n_null_bin=n_null, n_real_bin=n_real, snr_bin=str(sb), period_bin=str(pb),
                 own_null_snr=own_snr, own_null_disposition=own_disp, in_pileup=in_pileup)
-    if in_pileup:
-        return _verdict("null", "fail", "period inside an instrumental pile-up", **nums)
     if np.isfinite(rel) and rel < 0.5:
         return _verdict("null", "fail", f"noise alone gives {n_null} such signals for our {n_real} in this SNR/period "
                         f"bin (reliability {rel:.2f})", **nums)
     own_bad = np.isfinite(own_snr) and own_snr >= 0.8 * snr and own_disp in ("candidate", "likely_eb")
+    if in_pileup:
+        # A pile-up range raises the odds of a systematic but doesn't prove one (TOI-324.01
+        # sits in the 5.25-7.25 d range); the other tests catch the systematics themselves.
+        return _verdict("null", "warn", "period inside an instrumental pile-up range (outside it, "
+                        f"reliability {rel:.2f})" if np.isfinite(rel) else "period inside an instrumental pile-up range", **nums)
     if own_bad:
         return _verdict("null", "warn", f"this star's inverted light curve gives a comparable signal (SNR {own_snr:.1f})", **nums)
     if np.isfinite(rel) and rel < 0.9:

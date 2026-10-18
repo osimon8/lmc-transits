@@ -58,9 +58,10 @@ binning, search, vetting) is identical.
   signals easily.
 
 **Verdict:**
-- **fail:** reliability < 0.5 in the candidate's bin, or the period is in a pile-up;
-- **warn:** reliability < 0.9, or the star's own flipped light curve gives a comparable
-  signal;
+- **fail:** reliability < 0.5 in the candidate's bin;
+- **warn:** reliability < 0.9; the period is in a pile-up range (that raises the odds
+  of a systematic without proving one: TOI-324.01 sits in the 5.25–7.25-day range); or
+  the star's own flipped light curve gives a comparable signal;
 - **pass:** neither.
 
 **Limitation.** Inversion only reproduces artefacts that are symmetric in flux. Things
@@ -83,13 +84,13 @@ The candidate's overall verdict combines all the tests:
 
 | Test | What it does | Fails when | Warns when |
 |---|---|---|---|
-| **events** | Measures every transit separately: its depth, SNR and coverage, and whether it falls within one duration of a data gap. Momentum dumps show up as short gaps once their flagged cadences are dropped. Checks the transits agree (χ²) and recomputes the SNR from "clean" transits only. | clean-transit SNR < 5 (the signal lives in transits next to gaps); or χ² p < 0.001 *and* depth scatter > 50% of the depth | χ² p < 0.001; more than half the transits next to gaps; more than a third with negative depth |
+| **events** | Measures every transit separately: its depth, SNR and coverage, and whether it falls within one duration of a data gap. Momentum dumps show up as short gaps once their flagged cadences are dropped. Checks the transits agree (χ²) and recomputes the SNR from "clean" transits only. | clean-transit SNR < 5 (the signal lives in transits next to gaps); or χ² p < 0.001 *and* excess depth scatter > 50% of the depth | χ² p < 0.001 with scatter > 20% of the depth (at high SNR, smaller differences are "significant" without meaning anything); more than half the transits next to gaps; more than a third with negative depth |
 | **halves** | Depth of the first vs the second half of the transits. A real transit doesn't change; a drifting systematic or a mis-identified alias does. | > 4σ and > 30% different | > 3σ, or one half alone has SNR < 3 |
 | **shape** | Fits a trapezoid to the folded transit. A V shape (ingress ≈ half the duration) is typical of grazing eclipsing binaries; planets are usually flat-bottomed. | (never: grazing planets are V-shaped too) | V-shaped and V preferred by Δχ² > 9 |
 | **aperture** | QLP light curves come in three apertures (small, default, large). Measures the depth in each at the fixed ephemeris. A neighbour's eclipse gets *deeper* in a larger aperture (more of its light is included); the target's doesn't. | large/small depth > 1.3 at > 3σ | > 1.15 at > 2σ |
 | **centroid** | SPOC and TESS-SPOC light curves include the flux-weighted centroid. If the dip is on another star, the centroid moves during transit. The source offset is ≈ shift / depth. | shift > 3σ and implied offset > 10″ | |
-| **pixels** | TESScut 15 × 15-pixel cutouts of the full-frame images for the 4 sectors with the most transits. Builds a difference image (out-of-transit minus in-transit, averaged over transits), which shows the star that actually dims. Fits a PSF at the target and at every Gaia DR3 star around it, after calibrating the cutout's coordinates and PSF width on the direct image. Also fits a free centroid. Stars whose implied eclipse would be deeper than 100% are excluded. | centroid displaced ≥ 0.5 px (10″) at > 3σ (0.1-px systematic floor), *and* a Gaia star ≥ 10″ from the target fits better by Δχ² > 9 | centroid displaced ≥ 0.25 px at > 3σ |
-| **neighbours** | For each Gaia star within 126″ (6 pixels): how deep its eclipses would need to be to produce our dip, given its brightness and how much of its light reaches the aperture. | | some neighbour could do it with eclipses < 50% deep (the pixel test then decides) |
+| **pixels** | TESScut 15 × 15-pixel cutouts of the full-frame images for the 4 sectors with the most transits. Builds a difference image (out-of-transit minus in-transit, averaged over transits), which shows the star that actually dims. Fits a PSF at the target and at every Gaia DR3 star around it (including stars just off the cutout edge), after calibrating the cutout's coordinates and PSF width on the direct image. Also fits a free centroid. Stars whose implied eclipse would be deeper than 100% are excluded. Sectors are combined by each star's total χ² improvement over the target. | centroid displaced ≥ 0.5 px (10″) at > 3σ (0.1-px systematic floor), *and* a Gaia star ≥ 10″ from the target fits better by Δχ² > 9 | centroid displaced ≥ 0.25 px at > 3σ; or the dip barely shows in the pixels (difference-image SNR < 30% of what the light curve implies, when that is ≥ 10) |
+| **neighbours** | For each Gaia star within 126″ (6 pixels): how deep its eclipses would need to be to produce our dip, given its brightness and how much of its light reaches the aperture (eclipses up to 50% deep count as plausible). Settled together with the pixel test. | | a neighbour within 10″ (unresolvable by TESS) could do it; or a farther one could and the pixel test couldn't locate the source |
 | **gaia_rv** | Gaia DR3 for the target: RUWE (> 1.4 suggests an unresolved companion) and RV variability. Gives an approximate upper limit on a companion's mass from the scatter of the RV epochs. | RVs vary (p < 0.01, renormalised GoF > 4, ≥ 10 epochs: a spectroscopic binary) | RUWE > 1.4 |
 | **null** | Stage 3, applied to this candidate (added by `vet-report`) | see above | see above |
 
@@ -100,7 +101,8 @@ The candidate's overall verdict combines all the tests:
   that Gaia doesn't resolve (≲ 1″). Such stars are listed by the neighbours test. Only
   ground-based photometry with arcsecond seeing can clear them.
 - **Faint candidates.** A shallow dip gives a faint difference image. Below SNR 4 the
-  pixel test reports n/a, not pass.
+  pixel test reports n/a, not pass. If the light curve's SNR says the dip *should* be
+  visible and it isn't, that's a warning: the dip isn't where the light curve puts it.
 - **The Gaia RV limit is rough.** It assumes the RV epochs sample the orbit and uses
   only the combined error. It rules out heavy stellar companions (typically ≳ 100 M_J
   for these halo stars). It cannot tell a planet from a brown dwarf.
@@ -147,7 +149,8 @@ remaining steps, roughly in order:
 2. **Statistical validation** with [TRICERATOPS](https://github.com/stevengiacalone/triceratops)
    (Giacalone et al. 2021). It computes the probability that the signal is a planet on the
    target rather than an EB or a blend with a nearby star, using the TESS data and the
-   Gaia neighbours. This can be added here.
+   Gaia neighbours. Not run yet. It pins numpy < 2 and scipy < 1.14, so it needs its own
+   virtual environment rather than this project's.
 3. **Report it.** Submit it as a CTOI (Community TESS Object of Interest) on ExoFOP.
    That's how amateurs and independent teams hand candidates to the TESS Follow-up
    Observing Program (TFOP). Submitting needs an ExoFOP account.

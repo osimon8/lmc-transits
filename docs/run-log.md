@@ -10,6 +10,45 @@ numbers remain reproducible.
 
 ---
 
+## 2026-10-17 evening: extended known-object check on halo-search-v1
+
+**Code:** 84894bb and later. **Run:** `lmc halo known`, same config as below. Added
+catalogues (sizes as downloaded 2026-10-17):
+- CTOIs: 5,138;
+- TESS Ten Thousand EBs: 10,001;
+- published TESS candidate lists: 2,354 entries;
+- Kepler KOIs + K2 candidates: 11,370;
+- Gaia DR3 transit candidates: 214;
+- TESS short-period variables: 14,156;
+- per-star queries for the 4,171 non-noise stars: Gaia DR3 orbits and variability
+  classes, SIMBAD object types and attached planets, ASAS-SN and ZTF cone searches.
+
+**Candidates by status (323):**
+
+| Status | Before | Now | What moved |
+|---|---|---|---|
+| new | 117 | **114** | |
+| known_pc | – | 1 | TIC 219422823: already **CTOI 219422823.01** (PC) at the same 3.9694-day period |
+| known_binary | – | 9 | Gaia DR3 orbits (SB1 / astrometric, P = 6–960 d, none at our period); 8 of the 9 have our period in the 13-day pile-up |
+| known_variable | 6 | 7 | adds TIC 404544477 (ASAS-SN rotational variable, P = 37.6 d) |
+| systematic | 174 | 166 | 8 now explained more specifically (binary/variable) |
+| contaminated | 22 | 22 | |
+| toi / known_fp | 2 / 2 | 2 / 2 | TOI-320.01 (FP) is also in the Planet Hunters Triple-9 list as PC |
+
+So of the original 117, three turn out to be catalogued elsewhere: one CTOI, one Gaia
+binary at an unrelated period, and one ASAS-SN variable.
+
+**Problems found and fixed:**
+- **`code_version()` failed every task on the worker.** It reads `git diff` as text, and
+  the worker's locale decodes as ASCII. Once an uncommitted edit contained "Prša", 139
+  null-test tasks failed in a row. The diff is now read as bytes, and version reporting
+  can never fail a task. The tasks were retried after the fix.
+- The Gaia archive refused large `IN (...)` queries (HTTP 500) and dropped
+  connections on upload jobs. Per-star queries now run in chunks of 200 that split on
+  failure. Neighbour lists use VizieR's copy of Gaia DR3 (I/355/gaiadr3), which gives
+  identical source ids (checked against the archive for a test field).
+- SIMBAD's ADQL has no `CAST`; the query was rewritten.
+
 ## 2026-10-17: known-object check on halo-search-v1
 
 **Run:** `lmc halo known --job halo-search-v1` (catalogues retrieved 2026-10-17;
