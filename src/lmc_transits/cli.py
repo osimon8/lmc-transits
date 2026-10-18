@@ -163,6 +163,11 @@ def cmd_halo_inject(args):
         submit_inject(_coord(args), args.job, stars_per_population=args.stars, planets_per_star=args.planets)
 
 
+def cmd_halo_regress(args):
+    from .halo.regress import run
+    sys.exit(0 if run() else 1)
+
+
 def cmd_halo_injectvet(args):
     from .halo import injectvet
     if args.report:
@@ -343,6 +348,8 @@ def main(argv=None):
     x.add_argument("--planets", type=int, default=4, help="synthetic planets per star")
     x.add_argument("--report", action="store_true")
     x.set_defaults(fn=cmd_halo_inject)
+    x = hs.add_parser("regress", help="vetting regression suite (tests/golden/vet_cases.json); exit 1 if an outcome changed")
+    x.set_defaults(fn=cmd_halo_regress)
     x = hs.add_parser("inject-vet", help="injection-recovery of the vetting: synthetic planets through every test; --report")
     x.add_argument("--n", type=int, default=300)
     x.add_argument("--report", action="store_true")
