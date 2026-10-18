@@ -1,14 +1,17 @@
-# systemd *user* unit for a worker running directly from the repo checkout (orion).
-# Other Linux machines use deploy/linux/worker.sh instead (see docs/operations.md).
+# systemd *user* unit for the worker on the coordinator host (orion).
+# Like every other worker it installs the coordinator's wheel into its own venv
+# (~/.local/share/lmc-transits/venv, via deploy/linux/worker.sh) instead of running from the
+# repo checkout: uncommitted edits in the checkout then can't change, or stall, this worker
+# (a "dirty" code version used to make it drain and restart over and over). It picks up new
+# code when the coordinator restarts, like the others.
 [Unit]
 Description=lmc-transits worker
 After=lmc-coordinator.service network-online.target
 
 [Service]
-WorkingDirectory=%h/dev/lmc-transits
+Environment=LMC_COORDINATOR=http://127.0.0.1:8770
 Environment=LMC_CACHE_DIR=/home/owen/fast/astro-scratch/lmc-transits/cache
-# --auto-update: when the coordinator runs newer code, drain and exit; systemd restarts us on it.
-ExecStart=%h/dev/lmc-transits/.venv/bin/lmc worker --slots 10 --auto-update
+ExecStart=/usr/bin/env bash %h/.local/share/lmc-transits/worker.sh --slots 10
 # SIGTERM makes the worker drain (finish running tasks, upload, exit).
 KillSignal=SIGTERM
 TimeoutStopSec=900

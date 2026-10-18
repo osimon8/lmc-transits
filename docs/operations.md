@@ -32,7 +32,7 @@ Two systemd *user* units, installed from `deploy/systemd/`:
 | Unit | Runs |
 |---|---|
 | `lmc-coordinator` | `lmc coordinator serve` on port 8770: the task queue, API and dashboard |
-| `lmc-worker` | `lmc worker --slots 10 --auto-update`: 10 CPU slots + the RTX 2060 |
+| `lmc-worker` | `~/.local/share/lmc-transits/worker.sh --slots 10` (installed copy of the coordinator's code): 10 CPU slots + the RTX 2060 |
 
 ```bash
 systemctl --user status lmc-coordinator lmc-worker
@@ -223,11 +223,16 @@ loses nothing.
 
 ## Updating code
 
-**Commit before you walk away.** orion's own worker runs from the working tree. With
-uncommitted edits, its code version is "dirty" and no longer matches the coordinator's
-(computed when the coordinator started). It then drains itself to update, again and
-again, and stops taking tasks until the change is committed and the coordinator
-restarted. Other workers are unaffected. This stalled orion for a while on 2026-10-18.
+**orion's worker runs an installed copy, not the checkout.** Since 2026-10-18 the
+`lmc-worker` unit runs `~/.local/share/lmc-transits/worker.sh`, which installs the
+coordinator's wheel into `~/.local/share/lmc-transits/venv`, like every other worker.
+Editing the checkout no longer affects it. It updates when the coordinator restarts.
+Before that it ran from the checkout, and any uncommitted edit made its code version
+"dirty", so it drained and restarted over and over and stopped taking tasks.
+
+The coordinator still runs from the checkout, and builds the worker wheel from it at the
+first request after a restart. **Commit before restarting the coordinator,** so the
+version name matches what's actually in the wheel.
 
 ### How updates reach workers
 
