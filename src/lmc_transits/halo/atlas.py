@@ -3,9 +3,10 @@
 ATLAS (Tonry et al. 2018) images the whole sky every night or two with 1.86" pixels:
 from Hawaii since 2015, and from Chile and South Africa since about 2022. Its forced
 photometry server (https://fallingstar-data.com/forcedphot, Shingles et al. 2021) measures
-the flux at any position on every exposure. Requests go through a public queue and take
-~15-20 minutes each, so they are queued in parallel, a few at a time, and every result is
-cached.
+the flux at any position on every exposure. Requests go through a public queue shared with
+other users (1,577 jobs and 16 busy runners on 2026-10-18; a request took 15 minutes to
+hours), so at most 2 of ours are on the server at a time, only the positions that matter are
+requested, and every result is cached.
 
 Photometry is on the *reduced* images (``use_reduced``), not the server's default
 difference images. Halo stars move fast (up to ~1"/yr here), so on a difference image the
@@ -131,7 +132,7 @@ def lightcurve(ra, dec, star=None, fetch=True):
 
 
 def atlas_check(tics, search_job="halo-search-v1", out_name="atlas.json", dispositions=("candidate",),
-                parallel=4, log=print):
+                parallel=2, max_neighbours=4, n_comparisons=2, log=print):
     """The ATLAS neighbour check for chosen TICs (e.g. southern shortlist and halo EBs).
     Queues every needed position (target, neighbours within 30" that could fake the signal,
     2 comparison stars) a few at a time, then judges each TIC with halo/ground.py's rules.
@@ -152,8 +153,8 @@ def atlas_check(tics, search_job="halo-search-v1", out_name="atlas.json", dispos
         t = targets.loc[sid]
         g = float(t["phot_g_mean_mag"])
         me = {"ra": float(t["ra"]), "dec": float(t["dec"]), "pmra": float(t["pmra"]), "pmdec": float(t["pmdec"])}
-        near = nb[(nb["sid"] == sid) & (nb["sep"] < 30) & (nb["g"] < g + 5)].sort_values("g").head(4)
-        comp = nb[(nb["sid"] == sid) & (nb["sep"] > 60) & ((nb["g"] - g).abs() < 1.5)].sort_values("sep").head(2)
+        near = nb[(nb["sid"] == sid) & (nb["sep"] < 30) & (nb["g"] < g + 5)].sort_values("g").head(max_neighbours)
+        comp = nb[(nb["sid"] == sid) & (nb["sep"] > 60) & ((nb["g"] - g).abs() < 1.5)].sort_values("sep").head(n_comparisons)
         neigh = [{"source_id": str(int(n["source_id"])), "ra": float(n["ra"]), "dec": float(n["dec"]),
                   "pmra": n["pmra"], "pmdec": n["pmdec"], "g": float(n["g"]), "sep": float(n["sep"])}
                  for n in near.to_dict("records") if pd.notna(n["g"])]
