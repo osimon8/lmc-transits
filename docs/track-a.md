@@ -14,6 +14,9 @@ lmc halo inventory    TIC cross-match + list of TESS light curves per star  (clu
 lmc halo search       download light curves, detrend, BLS search, vetting   (cluster job)
 lmc halo known        known-object check: TOIs, planets, EBs, variables,    (coordinator host)
                       contaminating neighbours, period pile-ups
+lmc halo search-v2    the halo search again with search v2 (below)          (cluster job)
+lmc halo control      disc control samples: inventory, then v2 search       (cluster jobs)
+lmc halo inject       injection-recovery: completeness on real light curves (cluster job)
 lmc halo null         the search again on inverted light curves (null test) (cluster job)
 lmc halo vet          deep vetting of every candidate                       (cluster job)
 lmc halo vet-report   null test + deep vetting -> one verdict per candidate (coordinator host)
@@ -132,14 +135,55 @@ flagged `likely_eb`:
 - WASP-18 b's real secondary eclipse and ellipsoidal variation;
 - a one-off instrumental glitch in sector 4 of π Men.
 
+## Search v2, control samples and completeness (2026-10-18)
+
+**Search v2** (`halo-search-v2`, `control-search-v2`; config `SEARCH_V2` in
+`halo/jobs.py`) differs from v1 in two ways. Everything else is identical.
+- **Built-in null** (`with_null`): every star is also searched with its light curve
+  inverted, in the same task. `null_snr`, `null_period` and `null_disposition` give a
+  per-star noise reference. The separate null job did this for v1.
+- **Gap-aware peaks** (`max_gap_frac = 0.5`): BLS peaks whose transits mostly sit within
+  0.5 d of a data gap or edge are skipped in favour of the next peak. These are the
+  spacecraft systematics behind the 13.7-day pile-up. If every peak is like that, the
+  best one is kept and flagged `gap_dominated`. `gap_frac` and `peak_rank` are recorded.
+  On real data: TOI-324.01 and TOI-6342.01 are found unchanged (gap fractions 0.14 and
+  0.17), while TIC 209457632's 14.1-day signal has every transit at a gap (gap fraction
+  1.0).
+
+**Disc control samples** (`halo/control.py`, `lmc halo control`):
+- A random 2% of Gaia DR3 stars with the same quality cuts as the halo sample, split
+  kinematically into thin disc (Toomre velocity < 70 km/s) and thick disc (70–180 km/s).
+- Matched 1:1 to every searched halo star in G magnitude, BP−RP colour and |ecliptic
+  latitude|. Ecliptic latitude stands in for the number of TESS sectors.
+- They go through the same inventory and v2 search, so planet occurrence can be compared
+  between accreted halo, in-situ halo, thick disc and thin disc stars.
+
+**Injection-recovery** (`halo/inject.py`, `lmc halo inject`, `--report`):
+- Synthetic box-shaped transits (period log-uniform 0.5 d to the star's searchable
+  maximum, radius log-uniform 0.3–2 R_J, impact parameter 0–0.9) are put into real light
+  curves of random stars from every population.
+- Each is searched with the v2 settings and counted as recovered if found as a
+  candidate at P, P/2 or 2P (within 0.5%) at the right phase.
+- Completeness by population, period and size goes to
+  `jobs/inject-v2/completeness.csv`.
+- Box transits ignore limb darkening, so completeness is slightly optimistic.
+
+**Expanded halo sample** (`halo/expand.py`): halo stars without Gaia radial velocities.
+- Selection: tangential velocity > 200 km/s, G < 16, parallax > 0.5 mas,
+  parallax_over_error > 5, RUWE < 1.4, M_G > 2.
+- About 150k stars, roughly 7× the RVS sample, most of them without RVs.
+- Population `halo_vtan`, since orbits and chemistry need RVs.
+- Stars fainter than T ≈ 13.5 have no QLP light curves, so **TGLC** light curves (Han &
+  Brandt 2023, Gaia-deblended PSF photometry to T ≈ 16) are now a fourth product, used
+  only when nothing better exists for a sector.
+
+**Downloads** now come from the AWS open-data bucket (`stpubdata`, us-east-1) with MAST
+as fallback: 1.75× faster from home, and fast and free from EC2 in us-east-1.
+
 ## Not done yet
 
-- **Injection-recovery on real TESS light curves.** `halo.search.inject_box` exists; it
-  needs a task kind and a job. This measures completeness, which any occurrence-rate
-  statement needs.
-- **Period-systematics masking in the search itself.** The known-object check flags
-  the ~13-day pile-up after the fact. Masking those periods (or the momentum-dump
-  times) during the search would let the search find the next-best real signal.
+- **Occurrence rates**: combine the v2 candidate lists, vetting, the null-test reliability
+  and the injection completeness into planet occurrence per population.
 - **Statistical validation** (TRICERATOPS) of candidates that pass vetting
   ([vetting.md](vetting.md#stage-5-what-this-project-cannot-do)).
 - **Chemistry:** better abundances (APOGEE / GALAH / LAMOST).
