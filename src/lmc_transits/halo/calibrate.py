@@ -185,3 +185,184 @@ def submit(coord, log=print):
     r = coord.submit("calib-vet-v1", "tess_vet", payloads, description="deep vetting of known TOIs at their catalogued ephemerides",
                      config={"cutout_size": 15, "max_pixel_sectors": 4}, priority=5, max_attempts=4)
     log(f"calib-vet-v1: {r['submitted']} TOIs ({r['added']} new)")
+
+
+FP_KINDS = [  # (label, regex over the TFOP comment), first match wins
+    ("nearby EB / off-target", r"NEB|nearby|neighbo|off.?target|centroid|offset|contaminat|blend"),
+    ("spectroscopic binary / RV", r"\bSB\d?\b|RV|radial velocit|spectroscopic binary|large amplitude|stellar companion"),
+    ("eclipsing binary (on target)", r"\bEB\b|eclips|secondary|odd.?even|V.?shape|grazing"),
+    ("systematic / noise", r"systematic|momentum|scattered|noise|artifact|artefact|FA\b|false alarm"),
+]
+
+
+def fp_kind(comment):
+    import re
+    c = comment or ""
+    for label, rx in FP_KINDS:
+        if re.search(rx, c, re.I):
+            return label
+    return "other / unstated"
+
+
+def ztf(log=print, workers=6):
+    """The ZTF check of every calibration TOI at its catalogued ephemeris (cached per TIC)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .ground import ztf_test
+    path = config.DATA_DIR / "jobs" / "calib-vet-v1"
+    path.mkdir(parents=True, exist_ok=True)
+    out = path / "ztf.json"
+    done = json.loads(out.read_text()) if out.exists() else {}
+    nb = pd.read_parquet(config.DATA_DIR / "catalogs" / "near_gaia_all_r160.parquet")
+    pl = vet_payloads(log=lambda *a: None)
+
+    def one(p):
+        tic = str(p["star"]["tic"])
+        if tic in done:
+            return tic, done[tic]
+        g, c = p["gaia"], p["cand"]
+        sid = int(p["star"]["source_id"])
+        dt = 5.5
+        mv = lambda r: (float(r["ra"]) + (r.get("pmra") or 0) * dt / 3.6e6 / np.cos(np.radians(r["dec"])),
+                        float(r["dec"]) + (r.get("pmdec") or 0) * dt / 3.6e6)
+        ra, dec = mv(g)
+        near = [n for n in p["neighbours"] if n["sep"] < 30 and n.get("g") is not None and n["g"] < g["g"] + 5][:6]
+        neigh = [{**n, "ra": mv(n)[0], "dec": mv(n)[1]} for n in near]
+        comp = nb[(nb["sid"] == sid) & (nb["sep"] > 60) & ((nb["g"] - g["g"]).abs() < 2)].sort_values("sep").head(6)
+        comps = [mv(r) for r in comp.to_dict("records")]
+        try:
+            v = ztf_test((ra, dec), neigh, c["period"], c["t0_btjd"] + BTJD - 2400000.5, c["duration"], c["depth"], g["g"], comps)
+        except Exception as e:
+            log(f"  TIC {tic}: {e}")
+            return tic, None
+        return tic, v
+    with ThreadPoolExecutor(workers) as ex:
+        for i, (tic, v) in enumerate(ex.map(one, pl)):
+            if v is not None:
+                done[tic] = v
+            if (i + 1) % 50 == 0:
+                out.write_text(json.dumps(done))
+                log(f"  ZTF {i + 1}/{len(pl)}")
+    out.write_text(json.dumps(done))
+    return done
+
+
+def report(coord, log=print, out=None):
+    """Search recall and vetting error rates on the calibration TOIs -> docs/calibration.md."""
+    from .jobs import REJECT_ORDER, fetch_results, job_results, null_stats, null_verdict
+    from .vet import combine
+    cal = pd.read_parquet(CALIB)
+    cal["fp_kind"] = np.where(cal["population"] == "calib_fp", cal["toi_comment"].map(fp_kind), "")
+    # search recall
+    s = job_results("calib-search-v2", columns=["object_id", "disposition", "period", "snr", "star_source_id"])
+    rec = []
+    if len(s):
+        s = s.dropna(subset=["star_source_id"])
+        s["source_id"] = s["star_source_id"].astype("int64")
+        m = cal.merge(s, on="source_id", how="left")
+        for r in m.to_dict("records"):
+            k = None
+            if pd.notna(r.get("period")):
+                for f in (1.0, 0.5, 2.0):
+                    if abs(r["period"] / (r["toi_period"] * f) - 1) < 0.005:
+                        k = f
+            rec.append({"source_id": r["source_id"], "population": r["population"], "found": k is not None,
+                        "found_as": r["disposition"] if k is not None else None})
+    rec = pd.DataFrame(rec)
+    # vetting
+    rows = fetch_results(coord, "calib-vet-v1")
+    zp = config.DATA_DIR / "jobs" / "calib-vet-v1" / "ztf.json"
+    ztf_v = json.loads(zp.read_text()) if zp.exists() else {}
+    try:
+        tab, null_by_tic, ranges, _ = null_stats("halo-search-v2", log=lambda *a: None)
+    except Exception:
+        tab = None
+    out_rows = []
+    for r in rows:
+        rep = r["extra"]["report"]
+        tests = [t for t in rep["tests"] if t["test"] != "null"]
+        z = ztf_v.get(str(int(r["object_id"])))
+        if z:
+            tests.append(z)
+        if tab is not None:
+            tests.append(null_verdict(rep["cand"].get("snr") or 20, r["period"], -1, tab, pd.DataFrame(), ranges))
+        row = {"tic": int(r["object_id"]), "source_id": int(rep["source_id"]), "verdict": combine(tests),
+               **{t["test"]: t["verdict"] for t in tests}}
+        row["first_fail"] = next((t for t in REJECT_ORDER if row.get(t) == "fail"), None)
+        out_rows.append(row)
+    v = pd.DataFrame(out_rows).merge(cal[["source_id", "population", "toi", "fp_kind", "toi_comment"]], on="source_id", how="left")
+    d = config.DATA_DIR / "jobs" / "calib-vet-v1"
+    d.mkdir(parents=True, exist_ok=True)
+    v.to_parquet(d / "calibration.parquet")
+    write_doc(cal, rec, v, out)
+    return v
+
+
+def _pct(x):
+    return f"{100 * x:.0f}%" if np.isfinite(x) else "–"
+
+
+def write_doc(cal, rec, v, out=None):
+    from ..version import code_version
+    from .jobs import REJECT_ORDER
+    L = ["# Calibration on TOIs with known answers\n",
+         f"Generated by `lmc halo calibrate --report` (code {code_version()}, {time.strftime('%Y-%m-%d %H:%M %Z')}); do not "
+         "edit by hand. Method: `src/lmc_transits/halo/calibrate.py`. Sample: random TOIs with 0.5 < P < 20 d and "
+         "T < 13.5 from the ExoFOP TOI list: TFOP CP/KP (planets), FP (false positives), FA (false alarms).\n",
+         "| Class | TOIs |", "|---|---|"]
+    for k, n in cal["population"].value_counts().items():
+        L.append(f"| {k} | {n} |")
+    L.append("")
+    if len(rec):
+        L.append("## Search recall\n")
+        L.append("Did the v2 search find the catalogued signal (at P, P/2 or 2P within 0.5%), and what did it call it?\n")
+        L.append("| Class | Found | Found as candidate | as likely EB | as too-few-transits |")
+        L.append("|---|---|---|---|---|")
+        for k, g in rec.groupby("population"):
+            f = g[g["found"]]
+            L.append(f"| {k} | {_pct(g['found'].mean())} ({int(g['found'].sum())}/{len(g)}) | {_pct((f['found_as'] == 'candidate').sum() / len(g))} | "
+                     f"{_pct((f['found_as'] == 'likely_eb').sum() / len(g))} | {_pct((f['found_as'] == 'insufficient_events').sum() / len(g))} |")
+        L.append("")
+    if len(v):
+        L.append("## Vetting at the catalogued ephemeris\n")
+        L.append("Overall verdict per class. For planets, **fail = a real planet wrongly rejected**; for false "
+                 "positives and false alarms, fail = correctly rejected.\n")
+        L.append("| Class | n | fail | warn | pass |")
+        L.append("|---|---|---|---|---|")
+        for k, g in v.groupby("population"):
+            L.append(f"| {k} | {len(g)} | {_pct((g['verdict'] == 'fail').mean())} | {_pct((g['verdict'] == 'warn').mean())} | "
+                     f"{_pct((g['verdict'] == 'pass').mean())} |")
+        L.append("\n### Per test\n")
+        L.append("Fail rate of each test per class (n/a excluded from the denominator). A good test fails few planets "
+                 "and many false positives.\n")
+        pops = [p for p in ("calib_planet", "calib_fp", "calib_fa") if p in set(v["population"])]
+        L.append("| Test | " + " | ".join(f"fail on {p.split('_')[1]} (n)" for p in pops) + " |")
+        L.append("|---|" + "---|" * len(pops))
+        for t in REJECT_ORDER:
+            if t not in v:
+                continue
+            cells = []
+            for p in pops:
+                g = v[(v["population"] == p) & v[t].isin(["pass", "warn", "fail"])]
+                cells.append(f"{_pct((g[t] == 'fail').mean()) if len(g) else '–'} ({len(g)})")
+            L.append(f"| {t} | " + " | ".join(cells) + " |")
+        fp = v[v["population"] == "calib_fp"]
+        if len(fp):
+            L.append("\n### False positives caught, by kind (from the TFOP comments)\n")
+            L.append("| Kind | n | rejected | warn | missed (pass) | most common first failed test |")
+            L.append("|---|---|---|---|---|---|")
+            for k, g in fp.groupby("fp_kind"):
+                ff = g["first_fail"].dropna().value_counts()
+                L.append(f"| {k} | {len(g)} | {_pct((g['verdict'] == 'fail').mean())} | {_pct((g['verdict'] == 'warn').mean())} | "
+                         f"{_pct((g['verdict'] == 'pass').mean())} | {ff.index[0] + f' ({ff.iloc[0]})' if len(ff) else '–'} |")
+        pl = v[(v["population"] == "calib_planet") & (v["verdict"] == "fail")]
+        if len(pl):
+            L.append("\n### Planets wrongly rejected\n")
+            L.append("Each of these is a real planet our vetting would have thrown away: the cases to study first.\n")
+            L.append("| TOI | TIC | first failed test |")
+            L.append("|---|---|---|")
+            for r in pl.sort_values("toi").to_dict("records"):
+                L.append(f"| {r['toi']} | {r['tic']} | {r['first_fail']} |")
+    path = Path(out) if out else Path(__file__).resolve().parents[3] / "docs" / "calibration.md"
+    path.write_text("\n".join(L) + "\n")
+    return path
