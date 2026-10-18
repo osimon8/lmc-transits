@@ -10,6 +10,20 @@ numbers remain reproducible.
 
 ---
 
+## 2026-10-18 05:50: halo-search-v2 complete, vetted
+
+**Search v2** (built-in null, gap-aware peaks) on the same 20,961 halo stars, across orion
+and the Windows desktop (RTX 3080 Ti) in about 4.5 hours; 0 failures.
+- 281 candidates (v1: 323); 127 in the period pile-ups (v1: 166).
+- Known check: 111 unexplained (v1: 114).
+- Deep vetting removed 101 (first failed test: 64 pixels, 15 events, 9 ZTF, 9 aperture,
+  2 Gaia RVs, 2 centroid). The null test (now built into the search) removed 6.
+- **Shortlist: the same 4 as v1**: TIC 241263685, 291807310, 354203422 and 1735640, all
+  with warnings. The shortlist doesn't depend on the search details.
+- Ledger: [candidates-halo-search-v2.md](candidates-halo-search-v2.md).
+- Gaia DR3 EB neighbours now come from VizieR (I/358/veb); the archive's upload
+  cross-match failed all night.
+
 ## 2026-10-18 night: non-planet findings, broadened search started
 
 **By-products** (`lmc halo byproducts` → [byproducts.md](byproducts.md)). 202 rejected
