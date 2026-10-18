@@ -59,10 +59,24 @@ def query_disc(frac=0.02, refresh=False, log=print):
         df.to_parquet(f)
         log(f"  slice {lo}-{hi}: {len(df)} rows")
         parts.append(df)
-    df = pd.concat(parts, ignore_index=True)
+    df = _clean_types(pd.concat(parts, ignore_index=True))
     out.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(out)
     log(f"disc sample: {len(df)} stars -> {out}")
+    return df
+
+
+def _clean_types(df):
+    """Slices fetched by different routes (sync CSV, async VOTable) can disagree on dtypes and
+    concatenate to 'object'. Ids stay exact 64-bit integers; flags stay strings; the rest is
+    numeric."""
+    for c in df.columns:
+        if c.endswith("source_id"):
+            df[c] = df[c].astype("Int64")
+        elif "flags" in c:
+            df[c] = df[c].astype("string")
+        elif df[c].dtype == object:
+            df[c] = pd.to_numeric(df[c], errors="coerce")
     return df
 
 
