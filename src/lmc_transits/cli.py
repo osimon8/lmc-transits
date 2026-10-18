@@ -238,6 +238,18 @@ def cmd_halo_mlvet(args):
         mlvet.score(_coord(args), args.score)
 
 
+def cmd_halo_leo(args):
+    from . import config as _config
+    from .halo import leo
+    if args.calib:
+        from .halo import calibrate
+        leo.check(calibrate.vet_payloads(log=lambda *a: None), _config.DATA_DIR / "jobs" / "calib-leo.json", args.parallel)
+    if args.job:
+        from .halo.jobs import vet_payloads
+        pl = vet_payloads(args.job, log=lambda *a: None)
+        leo.check(pl, _config.DATA_DIR / "jobs" / args.job / "leo.json", args.parallel)
+
+
 def cmd_halo_calibrate(args):
     from .halo import calibrate
     if args.report:
@@ -454,6 +466,11 @@ def main(argv=None):
     x.add_argument("--score", help="vetting job whose candidates to score")
     x.add_argument("--inject", default="inject-vet-v4", help="injection vetting job for the halo transfer check")
     x.set_defaults(fn=cmd_halo_mlvet)
+    x = hs.add_parser("leo", help="LEO-Vetter (Kunimoto+2025) as an independent second vetter, in its own venv")
+    x.add_argument("--job", help="search job whose vetted candidates to run on")
+    x.add_argument("--calib", action="store_true", help="run on the calibration TOIs")
+    x.add_argument("--parallel", type=int, default=2)
+    x.set_defaults(fn=cmd_halo_leo)
     x = hs.add_parser("calibrate", help="run search + vetting on TOIs with known answers (re-run after the inventory); --report")
     x.add_argument("--report", action="store_true", help="error rates of the search and of each vetting test")
     x.add_argument("--vet-job", default="calib-vet-v2", help="vetting job (a new id to re-vet under new rules)")

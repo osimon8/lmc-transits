@@ -513,7 +513,7 @@ def vet_report(coord, search_job="halo-search-v1", vet_job=None, null_job=None, 
 # Order in which a failed test is reported as *the* reason a candidate was rejected: the
 # most decisive evidence first (the dip is on another star), then the light curve itself.
 REJECT_ORDER = ["ztf", "atlas", "pixels", "products", "aperture", "centroid", "gaia_rv", "events", "halves", "detrending",
-                "null", "shape", "neighbours"]
+                "null", "physics", "timing", "single_event", "asymmetry", "model_fit", "shape", "neighbours"]
 EXPLAINED = {"known_planet": "already a confirmed planet", "toi": "already a TOI", "known_fp": "already a TOI false positive",
              "known_pc": "already a candidate elsewhere (CTOI / published list)", "known_eb": "catalogued eclipsing binary",
              "contaminated": "neighbour with the same period", "known_binary": "catalogued binary",

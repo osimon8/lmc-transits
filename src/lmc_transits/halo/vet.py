@@ -1240,6 +1240,12 @@ def tess_vet(payload, ctx):
         phys["stellar_params"] = "Gaia FLAME" if fin(gaia.get("radius_flame")) else "TIC"
         tests.append(phys)
         tests.append(test_timing(lc, P, t0, dur))
+        ev_t = next((x for x in tests if x["test"] == "events"), {})
+        tests.append(test_single_event(events, ev_t.get("snr_events")))
+        # Centred on the fitted mid-time: a few minutes' epoch error makes a deep, symmetric
+        # transit look lopsided (TOI-6342.01: 3.6 min off, 9 sigma "asymmetric").
+        tests.append(test_asymmetry(lc, P, fit["t0"] if fit else t0, dur, depth))
+        tests.append(test_model_fit(lc, P, t0, dur, fit, len(events)))
     # Difference images for the sectors with the most transits.
     counts = {}
     for r in events:
@@ -1437,13 +1443,80 @@ def test_physics(fit, rstar, mstar, depth, dilution, period):
     return _verdict("physics", verdict, "; ".join(reasons), **nums)
 
 
+def test_single_event(events, snr_all):
+    """Single-event domination (LEO-Vetter, Kunimoto et al. 2025): with few transits, one
+    event carrying most of the SNR is a scattered-light ramp or an outlier, not a transit."""
+    if len(events) < 2 or not (snr_all and np.isfinite(snr_all) and snr_all > 0):
+        return _verdict("single_event", "n/a", "fewer than 2 transits")
+    smax = max(r["snr"] for r in events)
+    frac = float(smax / snr_all)
+    nums = dict(max_event_snr=float(smax), max_event_frac=frac, n_events=len(events))
+    if len(events) <= 10 and frac > 0.8:
+        return _verdict("single_event", "fail", f"one transit carries most of the signal (SNR {smax:.1f} of {snr_all:.1f})", **nums)
+    if len(events) <= 10 and frac > 0.6:
+        return _verdict("single_event", "warn", f"one transit carries {100 * frac:.0f}% of the SNR", **nums)
+    return _verdict("single_event", "pass", f"no single transit dominates (largest {100 * frac:.0f}% of the SNR)", **nums)
+
+
+def test_asymmetry(lc, period, t0, dur, depth):
+    """Transit asymmetry (after LEO-Vetter's ASYM): the folded dip's left and right halves,
+    mirrored, should agree. Scattered-light ramps and systematics are lopsided."""
+    x = (lc["t"] - t0 + 0.5 * period) % period - 0.5 * period
+    z = np.abs(x) < 0.9 * dur
+    if z.sum() < 30:
+        return _verdict("asymmetry", "n/a", "too few points near transit")
+    u, y, w = np.abs(x[z]) / dur, lc["y"][z], 1 / lc["e"][z] ** 2
+    left = x[z] < 0
+    edges = np.linspace(0, 0.9, 7)
+    k = np.digitize(u, edges) - 1
+    dif, var = [], []
+    for i in range(6):
+        a, b = (k == i) & left, (k == i) & ~left
+        if a.sum() < 2 or b.sum() < 2:
+            continue
+        dif.append(np.sum(w[a] * y[a]) / w[a].sum() - np.sum(w[b] * y[b]) / w[b].sum())
+        var.append(1 / w[a].sum() + 1 / w[b].sum())
+    if len(dif) < 3:
+        return _verdict("asymmetry", "n/a", "transit not covered on both sides")
+    dif, var = np.array(dif), np.array(var)
+    chi2 = float(np.sum(dif**2 / var))
+    sig = float(stats.norm.isf(max(stats.chi2.sf(chi2, len(dif)), 1e-300)))
+    rel = float(np.max(np.abs(dif)) / max(abs(depth), 1e-6))
+    nums = dict(asym_sigma=sig, asym_max_frac=rel, asym_bins=len(dif))
+    if sig > 8 and rel > 0.3:
+        return _verdict("asymmetry", "fail", f"lopsided dip: the two halves differ by up to {100 * rel:.0f}% of the depth "
+                        f"({sig:.0f} sigma): a ramp or systematic, not a transit", **nums)
+    if sig > 5 and rel > 0.2:
+        return _verdict("asymmetry", "warn", f"somewhat lopsided ({sig:.1f} sigma, {100 * rel:.0f}% of the depth)", **nums)
+    return _verdict("asymmetry", "pass", f"symmetric ({sig:.1f} sigma)", **nums)
+
+
+def test_model_fit(lc, period, t0, dur, fit, n_events):
+    """A transit model must beat a straight line (LEO-Vetter's model-fit test): ΔAIC > 60 with
+    <= 10 transits, > 30 otherwise, over the data within 3 durations of the transits."""
+    if fit is None:
+        return _verdict("model_fit", "fail", "the transit model could not be fitted")
+    x = (lc["t"] - t0 + 0.5 * period) % period - 0.5 * period
+    z = np.abs(x) < 3 * dur
+    y, e, xx = lc["y"][z], lc["e"][z], x[z]
+    A = np.c_[np.ones_like(xx), xx] / e[:, None]
+    coef = np.linalg.lstsq(A, y / e, rcond=None)[0]
+    chi2_line = float(np.sum((y / e - A @ coef) ** 2))
+    daic = (chi2_line + 2 * 2) - (fit["chi2"] + 2 * 5)
+    need = 60 if (n_events or 0) <= 10 else 30
+    nums = dict(delta_aic=float(daic), aic_threshold=need)
+    if daic < need:
+        return _verdict("model_fit", "fail", f"a transit barely beats a straight line (ΔAIC {daic:.0f} < {need})", **nums)
+    return _verdict("model_fit", "pass", f"transit model preferred over a line (ΔAIC {daic:.0f})", **nums)
+
+
 def test_timing(lc, period, t0, dur):
     """Transit times: fit each transit's mid-time (grid search of a box) and compare with
     the linear ephemeris. Real planets keep time (TTVs of minutes); noise and systematics
     stitched into a 'period' scatter by a good fraction of the duration."""
     t, y, e = lc["t"], lc["y"], lc["e"]
     ep = epochs_in(t, period, t0)
-    oc, err = [], []
+    oc, err, epn = [], [], []
     shifts = np.linspace(-0.6 * dur, 0.6 * dur, 49)
     for n in np.unique(ep):
         tc = t0 + n * period
@@ -1467,6 +1540,7 @@ def test_timing(lc, period, t0, dur):
         # floored at a few grid steps rather than taken from the SNR alone.
         oc.append(shifts[k])
         err.append(max(dur / (2 * snr[k]), 3 * (shifts[1] - shifts[0])))
+        epn.append(int(n))
     if len(oc) < 3:
         return _verdict("timing", "n/a", "fewer than 3 individually detected transits")
     oc, err = np.array(oc), np.array(err)
@@ -1474,6 +1548,21 @@ def test_timing(lc, period, t0, dur):
     dof = len(oc) - 1
     rms = float(np.std(oc))
     nums = dict(n_transits=len(oc), oc_rms_min=rms * 1440, chi2=chi2, dof=dof)
+    # Odd vs even transit times (LEO-Vetter's OE_T, Kunimoto et al. 2025): an eccentric EB
+    # found at half its period has primary and secondary eclipses at different phases.
+    odd = np.array(epn) % 2 == 1
+    if odd.sum() >= 2 and (~odd).sum() >= 2:
+        w = 1 / err**2
+        mo, me = np.average(oc[odd], weights=w[odd]), np.average(oc[~odd], weights=w[~odd])
+        so, se = 1 / np.sqrt(w[odd].sum()), 1 / np.sqrt(w[~odd].sum())
+        dt, sig = float(mo - me), float(abs(mo - me) / np.hypot(so, se))
+        nums.update(oe_dt_min=dt * 1440, oe_sigma=sig)
+        if sig > 10 and abs(dt) > 0.1 * dur:
+            return _verdict("timing", "fail", f"odd and even transits arrive {abs(dt) * 1440:.0f} min apart ({sig:.0f} sigma): "
+                            "an eclipsing binary with an eccentric orbit, at half its period", **nums)
+        if sig > 4 and abs(dt) > 0.1 * dur:
+            return _verdict("timing", "warn", f"odd and even transits {abs(dt) * 1440:.0f} min apart ({sig:.1f} sigma): "
+                            "possibly an eccentric EB at half its period", **nums)
     if rms > 0.25 * dur and stats.chi2.sf(chi2, dof) < 1e-3:
         return _verdict("timing", "fail", f"transit times scatter by {rms * 1440:.0f} min ({100 * rms / dur:.0f}% of the duration): "
                         "not a strictly periodic transit", **nums)

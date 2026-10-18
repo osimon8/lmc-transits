@@ -171,3 +171,47 @@ def test_centroid_defers_to_pixels_and_saturation():
     pf = {"test": "pixels", "verdict": "fail", "reason": "offset"}
     assert saturation_rule(pf, 7.2)["verdict"] == "warn"
     assert saturation_rule(pf, 12.0)["verdict"] == "fail"
+
+
+def _lcf(t, y, sigma):
+    return {"t": t, "y": y, "e": np.full(len(t), sigma), "sector": np.ones(len(t), int), "edges": np.array([t[0], t[-1]]),
+            "texp": np.full(len(t), 10 / 1440)}
+
+
+def test_single_event_domination():
+    from lmc_transits.halo.vet import test_single_event
+    big = [{"snr": 20.0}] + [{"snr": 1.0}] * 3
+    assert test_single_event(big, 21.0)["verdict"] == "fail"
+    even = [{"snr": 3.0}] * 10
+    assert test_single_event(even, 9.5)["verdict"] == "pass"
+
+
+def test_asymmetry_catches_ramp():
+    from lmc_transits.halo.vet import test_asymmetry
+    rng = np.random.default_rng(0)
+    t = np.arange(0, 30, 10 / 1440)
+    P, t0, dur = 3.0, 1.0, 0.15
+    x = (t - t0 + 0.5 * P) % P - 0.5 * P
+    box = np.where(np.abs(x) < dur / 2, -5e-3, 0.0)
+    ramp = np.where((x > -dur / 2) & (x < dur / 2), -5e-3 * (x + dur / 2) / dur, 0.0)     # deepening ramp
+    noise = rng.normal(0, 5e-4, len(t))
+    assert test_asymmetry(_lcf(t, box + noise, 5e-4), P, t0, dur, 5e-3)["verdict"] == "pass"
+    assert test_asymmetry(_lcf(t, ramp + noise, 5e-4), P, t0, dur, 2.5e-3)["verdict"] == "fail"
+
+
+def test_model_fit_and_oddeven_timing():
+    from lmc_transits.halo.vet import fit_transit, test_model_fit, test_timing, transit_model
+    rng = np.random.default_rng(1)
+    t = np.arange(0, 40, 10 / 1440)
+    P, t0 = 3.3, 1.2
+    y = transit_model(t, t0, P, 0.1, 10.0, 0.2) - 1
+    good = _lcf(t, y + rng.normal(0, 1e-3, len(t)), 1e-3)
+    fit = fit_transit(good, P, t0, 0.13)
+    assert test_model_fit(good, P, t0, 0.13, fit, 12)["verdict"] == "pass"
+    weak = _lcf(t, 0.03 * y + rng.normal(0, 1e-3, len(t)), 1e-3)
+    assert test_model_fit(weak, P, t0, 0.13, fit_transit(weak, P, t0, 0.13), 5)["verdict"] == "fail"
+    # Eccentric EB at half its period: even eclipses late (90 min: fail; 40 min: warn).
+    for shift, want in ((90, "fail"), (40, "warn")):
+        ecc = transit_model(t, t0, 2 * P, 0.15, 10.0, 0.2) + transit_model(t, t0 + P + shift / 1440, 2 * P, 0.15, 10.0, 0.2) - 2
+        v = test_timing(_lcf(t, ecc + rng.normal(0, 5e-4, len(t)), 5e-4), P, t0, 0.13)
+        assert v["verdict"] == want and "odd and even" in v["reason"], (shift, v)

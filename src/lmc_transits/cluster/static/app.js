@@ -330,6 +330,8 @@ const VET_TEST = {
   centroid: "Centroid shift (SPOC)", pixels: "Difference image (TESScut)", neighbours: "Neighbours that could mimic it",
   gaia_rv: "Gaia binarity", null: "Null test (inverted light curves)", ztf: "ZTF (ground-based, 1″ pixels)",
   atlas: "ATLAS (ground-based, south)", products: "Other reductions (TGLC, TESS-SPOC, QLP)", detrending: "Detrending robustness",
+  physics: "Transit fit vs the star", timing: "Transit times (incl. odd/even)", single_event: "No single transit dominates",
+  asymmetry: "Symmetric dip", model_fit: "Transit beats a straight line",
 };
 
 function vetPane(r) {
