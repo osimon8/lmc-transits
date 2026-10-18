@@ -211,3 +211,8 @@ ul.good li::marker { color: var(--ok); } ul.doubts li::marker { color: var(--war
 .sthumbs figure { margin: 0; flex: 1 1 260px; max-width: 420px; }
 .sthumbs img { width: 100%; border: 1px solid var(--border); border-radius: 4px; background: #fff; }
 .sthumbs figcaption { font-size: 12px; color: var(--muted); }
+
+/* ---------------------------------------------------------------- human review */
+.review label.chk { display: block; margin: 4px 0; font-size: 13.5px; }
+.review label.chk.inline { display: inline-block; margin-right: 14px; }
+.review textarea { width: 100%; font: inherit; padding: 6px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: inherit; }

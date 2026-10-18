@@ -424,6 +424,16 @@ def ledger(search_job="halo-search-v1", out=None, log=print):
     c["final"] = c.apply(lambda r: worst(r, tests), axis=1)
     c["first_fail"] = c.apply(lambda r: next((t for t in tests if r[t] == "fail"), None), axis=1)
 
+    # Human reviews (dashboard Review tab), from the coordinator's annotations.
+    import sqlite3
+    try:
+        db = sqlite3.connect(f"file:{config.DATA_DIR}/cluster/coordinator.sqlite?mode=ro", uri=True)
+        rv = {int(o): (st, json.loads(dt or "{}")) for o, st, dt in
+              db.execute("SELECT object_id, status, detail FROM annotations WHERE job_id=? AND kind='review'", (search_job,))}
+    except Exception:
+        rv = {}
+    c["review"] = c["object_id"].map(lambda o: rv.get(int(o), (None, {}))[0])
+    c["review_by"] = c["object_id"].map(lambda o: rv.get(int(o), (None, {}))[1].get("reviewer"))
     unexplained = c[c["status"].isin(["new", "known_host"])]
     after_vet = unexplained[unexplained["vet_only"].isin(["pass", "warn"])]
     after_null = after_vet[after_vet["final"].isin(["pass", "warn"])]
@@ -510,12 +520,14 @@ def _reject_reason(r):
 def _md_table(df, detail=False):
     if not len(df):
         return "_(none)_\n"
-    rows = ["| TIC | Gaia DR3 | Known | P (d) | SNR | Depth (ppt) | Rp (R_J) | Verdict | Warnings and failures |",
-            "|---|---|---|---|---|---|---|---|---|"]
+    rows = ["| TIC | Gaia DR3 | Known | P (d) | SNR | Depth (ppt) | Rp (R_J) | Verdict | Human review | Warnings and failures |",
+            "|---|---|---|---|---|---|---|---|---|---|"]
     for r in df.to_dict("records"):
         rp = f"{r['rp_rjup']:.2f}" if pd.notna(r.get("rp_rjup")) else "–"
         rows.append(f"| {r['object_id']} | {r['source_id']} | {r['status']} | {r['period']:.5f} | {r['snr']:.1f} | "
-                    f"{r['depth'] * 1e3:.2f} | {rp} | {r.get('final') or '–'} | {str(r.get('reasons') or '').replace('|', '/')} |")
+                    f"{r['depth'] * 1e3:.2f} | {rp} | {r.get('final') or '–'} | "
+                    f"{(str(r['review']) + ' (' + str(r.get('review_by') or '?') + ')') if r.get('review') else '–'} | "
+                    f"{str(r.get('reasons') or '').replace('|', '/')} |")
     return "\n".join(rows) + "\n"
 
 

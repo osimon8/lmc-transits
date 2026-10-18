@@ -280,12 +280,12 @@ async function candidates() {
       <button class="btn" id="f-go">Apply</button>
       <span class="muted">${int(d.total)} rows${d.total > 200 ? " (showing 200)" : ""}</span>
     </div>
-    ${d.rows.length ? `<table><thead><tr><th>Object</th><th>Job</th><th>Disposition</th><th>SNR</th><th>Period (d)</th><th>Depth (ppt)</th><th>Duration (h)</th><th>Population</th><th>Known check</th><th>Vetting</th><th>Flags</th></tr></thead><tbody>
+    ${d.rows.length ? `<table><thead><tr><th>Object</th><th>Job</th><th>Disposition</th><th>SNR</th><th>Period (d)</th><th>Depth (ppt)</th><th>Duration (h)</th><th>Population</th><th>Known check</th><th>Vetting</th><th>Review</th><th>Flags</th></tr></thead><tbody>
     ${d.rows.map((r, i) => `<tr class="click" data-i="${i}">
       <td class="mono">${esc(r.extra.tic ? "TIC " + r.extra.tic : r.object_id)}</td><td class="muted">${esc(r.job_id)}</td>
       <td><span class="pill ${esc(r.disposition)}">${esc(r.disposition)}</span></td>
       <td>${num(r.snr, 1)}</td><td>${num(r.period, 4)}</td><td>${num(r.depth * 1000, 2)}</td><td>${num(r.duration * 24, 2)}</td>
-      <td>${esc(r.extra.population || "")}</td><td>${knownPill(r.known)}</td><td>${vetPill(r.vet)}</td><td class="muted" style="max-width:260px">${esc(r.flags || "")}</td></tr>`).join("")}</tbody></table>`
+      <td>${esc(r.extra.population || "")}</td><td>${knownPill(r.known)}</td><td>${vetPill(r.vet)}</td><td>${r.review ? `<span class="pill">${esc(REVIEW_LABEL[r.review] || r.review)}</span>` : '<span class="muted">–</span>'}</td><td class="muted" style="max-width:260px">${esc(r.flags || "")}</td></tr>`).join("")}</tbody></table>`
       : '<div class="empty">No results match.</div>'}
   </div>`;
   const apply = () => {
@@ -329,6 +329,48 @@ function vetPane(r) {
     <table><thead><tr><th>Test</th><th>Verdict</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table>${imgs}`;
 }
 
+// ---------------------------------------------------------------- human review
+const REVIEW_LABEL = { pc: "planet candidate", fp: "likely false positive", unsure: "unsure" };
+const REVIEW_CHECKS = [
+  ["lc", "Individual transits look real: similar depths, not at gaps or ramps (Light curve, Vetting → individual transits)"],
+  ["shape", "Transit shape is plausible: flat-bottomed or grazing, duration fits the star"],
+  ["oddeven", "Odd and even transits match; no secondary eclipse (Light curve)"],
+  ["pixels", "Difference images centred on the target (Vetting → images)"],
+  ["neighbours", "Neighbours checked: none could fake it, or ground-based data (ZTF/ATLAS) clears them"],
+  ["catalogues", "No catalogue match explains it (Known objects); ExoFOP checked for recent activity"],
+  ["star", "Star is a plausible host (dwarf/subgiant, size, density consistent)"],
+];
+
+function reviewPane(el, r) {
+  const rd = r.review_detail || {};
+  const checks = rd.checks || {};
+  let who = "";
+  try { who = localStorage.getItem("lmc_reviewer") || ""; } catch {}
+  el.innerHTML = `<div class="info">A person's verdict, after looking at everything above. Automatic tests catch most impostors; a human catches what they weren't built for.
+      ${r.review ? `<div class="note">Last review: <b>${esc(REVIEW_LABEL[r.review] || r.review)}</b> by ${esc(rd.reviewer || "?")}, ${rd.ts ? new Date(rd.ts * 1000).toLocaleString() : ""}</div>` : ""}</div>
+    <div class="review">
+      ${REVIEW_CHECKS.map(([k, label]) => `<label class="chk"><input type="checkbox" data-k="${k}" ${checks[k] ? "checked" : ""}> ${esc(label)}</label>`).join("")}
+      <div style="margin:10px 0"><b>Verdict</b>
+        ${Object.entries(REVIEW_LABEL).map(([k, l]) => `<label class="chk inline"><input type="radio" name="rv" value="${k}" ${r.review === k ? "checked" : ""}> ${esc(l)}</label>`).join("")}</div>
+      <textarea id="rv-notes" rows="4" placeholder="Notes: what you looked at, what convinced you">${esc(rd.notes || "")}</textarea>
+      <div class="actions" style="margin-top:8px"><input id="rv-who" placeholder="Your name" value="${esc(rd.reviewer || who)}" style="width:160px">
+        <button class="btn" id="rv-save">Save review</button> <span class="muted" id="rv-msg">${token() ? "" : "Saving needs the admin token (top right)."}</span></div>
+    </div>`;
+  $("#rv-save").onclick = async () => {
+    const v = el.querySelector("input[name=rv]:checked");
+    if (!v) { $("#rv-msg").textContent = "Pick a verdict first."; return; }
+    const detail = { checks: Object.fromEntries([...el.querySelectorAll("input[data-k]")].map((c) => [c.dataset.k, c.checked])),
+      notes: $("#rv-notes").value, reviewer: $("#rv-who").value, ts: Date.now() / 1000 };
+    try { localStorage.setItem("lmc_reviewer", detail.reviewer); } catch {}
+    try {
+      await api(`/api/jobs/${encodeURIComponent(r.job_id)}/annotations`, { method: "POST", auth: true,
+        body: { kind: "review", rows: [{ object_id: r.object_id, status: v.value, detail }] } });
+      r.review = v.value; r.review_detail = detail;
+      $("#rv-msg").textContent = "Saved.";
+    } catch (e) { $("#rv-msg").textContent = `Not saved: ${e.message}`; }
+  };
+}
+
 const KNOWN_HELP = {
   new: "No catalogue explains this signal. See the Vetting tab for the deep-vetting tests (docs/vetting.md).",
   known_planet: "This star hosts a confirmed planet at this period: a recovery, which validates the pipeline.",
@@ -370,6 +412,7 @@ function showResult(r) {
       ${sid ? `<button data-t="sky">Sky position</button><button data-t="orbit">Galactic orbit</button><button data-t="real">Real sky</button>` : ""}
       <button data-t="known">Known objects${kd.matches ? ` (${kd.matches.length})` : ""}</button>
       <button data-t="vet">Vetting${r.vet ? ` (${esc(r.vet)})` : ""}</button>
+      <button data-t="review">Review${r.review ? ` (${esc(REVIEW_LABEL[r.review] || r.review)})` : ""}</button>
       <button data-t="details">Details</button>
     </div>
     <div id="dpane"></div>`;
@@ -378,6 +421,7 @@ function showResult(r) {
     lc: (el) => { el.innerHTML = r.plot ? `<img src="/api/files/${encodeURIComponent(r.job_id)}/${encodeURIComponent(r.plot)}" alt="Diagnostic plot">` : '<div class="empty">No diagnostic plot for this object (plots are made for candidates and likely EBs with SNR ≥ 9).</div>'; },
     details: (el) => { el.innerHTML = `<div class="kv">${kv}</div>`; },
     vet: (el) => { el.innerHTML = vetPane(r); },
+    review: (el) => reviewPane(el, r),
     known: (el) => { el.innerHTML = `${matchTable(kd.matches)}<p class="muted" style="font-size:12px">Neighbour rows are listed only when their period matches ours (ratio n:m within 0.3%). Catalogues and rules: docs/known-objects.md.</p>`; },
     sky: (el) => drawerSky(el, r.job_id, sid, "globe"),
     orbit: (el) => drawerSky(el, r.job_id, sid, "galaxy"),
@@ -707,6 +751,7 @@ function shortCard(r, i) {
   return `<div class="panel scard">
     <div class="shead">
       <div><span class="rank">#${i + 1}</span> <b class="mono">TIC ${esc(x.tic || r.object_id)}</b> ${vetPill(r.vet)} ${knownPill(r.known)}
+        ${r.review ? `<span class="pill" title="human review by ${esc((r.review_detail || {}).reviewer || "?")}">reviewed: ${esc(REVIEW_LABEL[r.review] || r.review)}</span>` : '<span class="pill muted" title="no human review yet">not reviewed</span>'}
         <div class="muted">${esc(x.population || "unclassified")} halo star · T = ${num(x.Tmag, 1)} · ${x.Teff ? `${int(Math.round(x.Teff))} K` : ""} · R★ = ${num(x.rad, 2)} R<sub>☉</sub></div></div>
       <button class="btn" data-open="${i}">Full details →</button>
     </div>

@@ -447,15 +447,17 @@ def _routes(app):
                }.get(sort, "r.snr DESC")
         frm = (" FROM results r LEFT JOIN annotations a ON a.job_id=r.job_id AND a.object_id=r.object_id"
                " AND a.kind='known' LEFT JOIN annotations v ON v.job_id=r.job_id AND v.object_id=r.object_id"
-               " AND v.kind='vet'" + (" WHERE " + " AND ".join(where) if where else ""))
+               " AND v.kind='vet' LEFT JOIN annotations h ON h.job_id=r.job_id AND h.object_id=r.object_id"
+               " AND h.kind='review'" + (" WHERE " + " AND ".join(where) if where else ""))
         total = S.store.query("SELECT COUNT(*) AS n" + frm, args)[0]["n"]
         rows = S.store.query("SELECT r.*, a.status AS known, a.detail AS known_detail, v.status AS vet,"
-                             " v.detail AS vet_detail" + frm +
+                             " v.detail AS vet_detail, h.status AS review, h.detail AS review_detail" + frm +
                              f" ORDER BY {col} NULLS LAST LIMIT ? OFFSET ?", (*args, limit, offset))
         for r in rows:
             r["extra"] = json.loads(r["extra"] or "{}")
             r["known_detail"] = json.loads(r["known_detail"]) if r["known_detail"] else None
             r["vet_detail"] = json.loads(r["vet_detail"]) if r["vet_detail"] else None
+            r["review_detail"] = json.loads(r["review_detail"]) if r["review_detail"] else None
             if r["extra"].get("gaia_dr3") is not None:
                 r["extra"]["gaia_dr3"] = str(r["extra"]["gaia_dr3"])     # > 2**53: keep exact in JS
             if r["extra"].get("source_id") is not None:
