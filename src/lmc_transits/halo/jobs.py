@@ -402,6 +402,12 @@ def null_stats(real_job="halo-search-v1", null_job=None, log=print):
     return tab, null.set_index("object_id"), ranges, len(common)
 
 
+# A bin's reliability is a population statistic. As a veto at < 0.5 it rejected 8.4% of
+# confirmed planets but only 4.8% more false positives (calib-vet-v3, our own SNR): worse
+# than useless. Below 0.3 it fails; 0.3-0.9 is a warning that stays visible.
+NULL_FAIL_RELIABILITY = 0.3
+
+
 def null_verdict(snr, period, tic, tab, null_by_tic, ranges):
     """The null test for one candidate: reliability of its SNR x period bin, and what the
     star's own inverted light curve produced."""
@@ -418,7 +424,7 @@ def null_verdict(snr, period, tic, tab, null_by_tic, ranges):
     in_pileup = any(lo <= period < hi for lo, hi in ranges)
     nums = dict(reliability=rel, n_null_bin=n_null, n_real_bin=n_real, snr_bin=str(sb), period_bin=str(pb),
                 own_null_snr=own_snr, own_null_disposition=own_disp, in_pileup=in_pileup)
-    if np.isfinite(rel) and rel < 0.5:
+    if np.isfinite(rel) and rel < NULL_FAIL_RELIABILITY:
         return _verdict("null", "fail", f"noise alone gives {n_null} such signals for our {n_real} in this SNR/period "
                         f"bin (reliability {rel:.2f})", **nums)
     own_bad = np.isfinite(own_snr) and own_snr >= 0.8 * snr and own_disp in ("candidate", "likely_eb")

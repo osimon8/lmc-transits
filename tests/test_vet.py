@@ -160,3 +160,14 @@ def test_timing_catches_wandering_transits():
         y[m] += vet.transit_model(t[m], tc, P, 0.1, 10.0, 0.3) - 1
     y += rng.normal(0, 5e-4, len(t))
     assert vet.test_timing({"t": t, "y": y, "e": np.full(len(t), 5e-4)}, P, t0, 0.1)["verdict"] == "fail"
+
+
+def test_centroid_defers_to_pixels_and_saturation():
+    from lmc_transits.halo.vet import saturation_rule, settle_centroid
+    cen = {"test": "centroid", "verdict": "fail", "reason": "centroid moves"}
+    assert settle_centroid([cen], {"verdict": "pass", "best_is_target": True})[0]["verdict"] == "warn"
+    assert settle_centroid([cen], {"verdict": "fail", "best_is_target": False})[0]["verdict"] == "fail"
+    assert settle_centroid([cen], {"verdict": "n/a"})[0]["verdict"] == "fail"
+    pf = {"test": "pixels", "verdict": "fail", "reason": "offset"}
+    assert saturation_rule(pf, 7.2)["verdict"] == "warn"
+    assert saturation_rule(pf, 12.0)["verdict"] == "fail"

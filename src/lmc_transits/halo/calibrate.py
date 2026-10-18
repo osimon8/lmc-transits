@@ -275,7 +275,8 @@ def report(coord, log=print, out=None, vet_job=VET_JOB):
                     if abs(r["period"] / (r["toi_period"] * f) - 1) < 0.005:
                         k = f
             rec.append({"source_id": r["source_id"], "population": r["population"], "found": k is not None,
-                        "found_as": r["disposition"] if k is not None else None})
+                        "found_as": r["disposition"] if k is not None else None,
+                        "search_snr": r["snr"] if k is not None else np.nan})
     rec = pd.DataFrame(rec)
     # vetting
     rows = fetch_results(coord, vet_job)
@@ -289,6 +290,7 @@ def report(coord, log=print, out=None, vet_job=VET_JOB):
         tab, null_by_tic, ranges, _ = null_stats("halo-search-v2", log=lambda *a: None)
     except Exception:
         tab = None
+    snr_ours = dict(zip(rec["source_id"], rec["search_snr"])) if len(rec) else {}
     out_rows = []
     for r in rows:
         rep = r["extra"]["report"]
@@ -297,7 +299,16 @@ def report(coord, log=print, out=None, vet_job=VET_JOB):
         if z:
             tests.append(z)
         if tab is not None:
-            tests.append(null_verdict(rep["cand"].get("snr") or 20, r["period"], -1, tab, pd.DataFrame(), ranges))
+            # The null test's bins are in *our* search's SNR (as for the halo candidates), not
+            # the catalogue's SPOC/QLP SNR: use the SNR the v2 search found the TOI at, else
+            # our own per-transit SNR at the catalogued ephemeris.
+            snr = snr_ours.get(int(rep["source_id"]))
+            if snr is None or not np.isfinite(snr):
+                ev = next((t for t in rep["tests"] if t["test"] == "events"), {})
+                snr = ev.get("snr_events")
+            if snr is None or not np.isfinite(snr):
+                snr = rep["cand"].get("snr") or 20
+            tests.append(null_verdict(snr, r["period"], -1, tab, pd.DataFrame(), ranges))
         base = [t for t in tests if t["test"] not in NEW_TESTS]
         row = {"tic": int(r["object_id"]), "source_id": int(rep["source_id"]), "verdict": combine(tests),
                "verdict_before": combine(base),

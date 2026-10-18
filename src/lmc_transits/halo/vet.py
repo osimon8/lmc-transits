@@ -78,7 +78,7 @@ def epochs_in(t, period, t0):
 def prepare(sectors, cfg: VetTaskConfig):
     """Detrended, binned light curve like the search's, plus per-sector gap edges from the
     unbinned data (momentum dumps show up as short gaps once flagged cadences are dropped)."""
-    ts, ys, es, sec_of, edges = [], [], [], [], []
+    ts, ys, es, sec_of, edges, texps = [], [], [], [], [], []
     for sector, t, f, e, exptime in sectors:
         if len(t) < 100:
             continue
@@ -93,8 +93,10 @@ def prepare(sectors, cfg: VetTaskConfig):
         edges.append(np.r_[t[0], t[gap], t[gap + 1], t[-1]])
         ok, flat = detrend(t, f, cfg.window_days)
         t, f, e = t[ok], flat[ok], e[ok]
+        texp = exptime / 86400
         if exptime < cfg.bin_minutes * 60 * 0.75:
             t, f, e = bin_lightcurve(t, f, e, cfg.bin_minutes)
+            texp = cfg.bin_minutes / 1440
         y = f - 1.0
         # Honest errors: scale to the robust scatter (red noise and underestimated errors).
         scale = 1.4826 * np.median(np.abs(y - np.median(y))) / max(np.median(e), 1e-12)
@@ -103,12 +105,14 @@ def prepare(sectors, cfg: VetTaskConfig):
         ys.append(y)
         es.append(e)
         sec_of.append(np.full(len(t), sector))
+        texps.append(np.full(len(t), texp))
     if not ts:
         return None
     t = np.concatenate(ts)
     o = np.argsort(t)
     return {"t": t[o], "y": np.concatenate(ys)[o], "e": np.concatenate(es)[o],
-            "sector": np.concatenate(sec_of)[o], "edges": np.sort(np.concatenate(edges))}
+            "sector": np.concatenate(sec_of)[o], "edges": np.sort(np.concatenate(edges)),
+            "texp": np.concatenate(texps)[o]}
 
 
 def _local_depth(t, y, e, tc, dur):
@@ -1091,6 +1095,34 @@ def settle_neighbours(nt, pt):
     return nt
 
 
+SATURATION_G = 9.0
+
+
+def settle_centroid(tests, pt):
+    """The SPOC centroid offset assumes the target dominates the aperture; in a crowded one,
+    a dip on the target also moves the centroid by ~depth x (target - light centre), which
+    reads as "source 10-40" away". The pixel test fits every Gaia star in the cutout, so
+    when it puts the dip on the target, a centroid fail becomes a warning (calib-vet-v3:
+    6 confirmed planets saved, no false positive lost)."""
+    out = []
+    for t in tests:
+        if t["test"] == "centroid" and t["verdict"] == "fail" and pt["verdict"] in ("pass", "warn") \
+                and pt.get("best_is_target", True):
+            t = {**t, "verdict": "warn", "reason": t["reason"] + "; but the pixel test puts the dip on the target "
+                 "(a crowded aperture moves the centroid)"}
+        out.append(t)
+    return out
+
+
+def saturation_rule(pt, g):
+    """Bleed columns of saturated stars (G < ~9) shift the difference-image centroid; a pixel
+    fail on such a star is a warning (calib-vet-v3: 1 planet saved, no false positive lost)."""
+    if pt["verdict"] == "fail" and g is not None and np.isfinite(g) and g < SATURATION_G:
+        return {**pt, "verdict": "warn", "reason": pt["reason"] + f"; but the star is saturated (G = {g:.1f}), "
+                "which distorts difference images"}
+    return pt
+
+
 def gaia_rv_test(g, period, mstar):
     """Gaia DR3 binarity indicators for the target."""
     if not g:
@@ -1211,7 +1243,8 @@ def tess_vet(payload, ctx):
         raise
     except Exception as e:
         pv, panels = _verdict("pixels", "n/a", f"pixel analysis failed: {type(e).__name__}: {str(e)[:80]}"), []
-    pv = pixel_offset_rule(pixels_vs_lightcurve(pv, events, cand.get("snr")))
+    pv = saturation_rule(pixel_offset_rule(pixels_vs_lightcurve(pv, events, cand.get("snr"))), g_t)
+    tests = settle_centroid(tests, pv)
     tests.append(pv)
     tests.append(settle_neighbours(nt, pv))
     if panels:
@@ -1306,6 +1339,16 @@ def fit_transit(lc, period, t0, dur, teff=None):
     t, y, e = lc["t"][z], lc["y"][z], lc["e"][z]
     if len(t) < 30:
         return None
+    # Average the model over each exposure (10-min bins, 30-min FFIs): an unsmeared model
+    # fitted to smeared ingress/egress gives too long a transit and too low a stellar
+    # density (10 confirmed planets failed the density test that way, calib-vet-v3).
+    texp = lc["texp"][z] if "texp" in lc else np.zeros(len(t))
+    nsub = 7
+    sub = ((np.arange(nsub) + 0.5) / nsub - 0.5)
+    tt = (t[:, None] + sub[None, :] * texp[:, None]).ravel()
+
+    def model(tt0, p, a, b):
+        return transit_model(tt, tt0, period, p, a, b, u1, u2).reshape(len(t), nsub).mean(axis=1)
     u1, u2 = limb_darkening(teff)
     depth0 = max(-np.median(y[np.abs(x[z]) < 0.3 * dur]), 1e-4)
     p0 = np.sqrt(depth0)
@@ -1313,7 +1356,7 @@ def fit_transit(lc, period, t0, dur, teff=None):
 
     def resid(q):
         tt0, p, la, b, off = q
-        return (y - (transit_model(t, tt0, period, p, np.exp(la), b, u1, u2) - 1 + off)) / e
+        return (y - (model(tt0, p, np.exp(la), b) - 1 + off)) / e
     lo = [t0 - 0.5 * dur, 0.003, np.log(1.05), 0.0, -0.01]
     hi = [t0 + 0.5 * dur, 0.9, np.log(300.0), 1.5, 0.01]
     best = None
