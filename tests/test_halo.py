@@ -192,3 +192,26 @@ def test_mlvet_features_from_report():
     assert abs(f["log_rho_ratio"] - np.log10(0.5)) < 1e-9 and f["rv_logp"] == 30.0
     assert abs(f["duty_cycle"] - 0.1 / 3.0) < 1e-12
     assert np.isnan(f["centroid_sigma"]) and "log_period" not in f       # missing test -> NaN; no catalogue prior
+
+
+def test_alias_refit_recovers_true_period():
+    from types import SimpleNamespace
+    from lmc_transits.detect.pipeline import _alias_refit
+    from lmc_transits.detect.vetting import vet
+    from lmc_transits.halo.search import build_frame, pipeline_config
+    from lmc_transits.detect.pipeline import prepare_frame, band_factor_array
+    rng = np.random.default_rng(5)
+    P = 5.104
+    secs = inject_box(_sectors(rng), period=P, t0=1501.7, depth=3e-3, duration=0.12)
+    cfg = TessSearchConfig(snr_min=9, alias_refit=0.05)
+    df = build_frame(1, secs, cfg)
+    pcfg = pipeline_config(cfg, df)
+    lc = prepare_frame(df, pcfg.prep)
+    k = band_factor_array(lc.bands, pcfg.search.band_factors)
+    from lmc_transits.halo.search import BTJD_TO_MJD
+    t0 = 1501.7 + BTJD_TO_MJD - lc.t_ref
+    half = SimpleNamespace(period=P / 2, t0=t0, duration=0.12)
+    m = vet(lc, k, P / 2, t0, 0.12, np.nan, pcfg.vet)
+    Pa, ta, fac, ma = _alias_refit(lc, k, half, m, np.nan, pcfg, None, None)
+    assert abs(Pa - P) < 1e-6 and fac == 2.0 and "alias_x2" in ma["flags"]
+    assert ma["snr"] > m["snr"]

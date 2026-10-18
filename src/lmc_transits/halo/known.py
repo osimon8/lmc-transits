@@ -197,10 +197,26 @@ def tess10k_catalog(refresh=False, log=print):
     return _cached("tess10k", build, refresh, log)
 
 
+# Published lists not (yet) on VizieR, entered by hand from the papers. Every row names its
+# source; see docs/references.md.
+MANUAL_LITERATURE = [
+    # Bashi, Kunimoto et al. 2026 (arXiv:2605.19000), halo hot-Jupiter search, Tables 1-2
+    {"tic": 421991589, "ra": 340.0384890, "dec": 0.1505997, "period": 5.001197, "disposition": "PC",
+     "catalog": "Bashi+2026 (halo HJ search)"},
+    {"tic": 263176654, "ra": 17.9010935, "dec": -80.3454977, "period": 5.104095, "disposition": "PC",
+     "catalog": "Bashi+2026 (halo HJ search; grazing, b~1.14)"},
+    {"tic": 7262939, "ra": 33.8679611, "dec": -47.4653189, "period": 2.306403, "disposition": "FP",
+     "catalog": "Bashi+2026 (too large, b>1)"},
+    {"tic": 150902766, "ra": 4.2190518, "dec": 20.4333988, "period": 7.82061, "disposition": "FP",
+     "catalog": "Bashi+2026 (TOI-6235.01: too large, b>1)"},
+]
+
+
 def literature_candidates(refresh=False, log=print):
     """Published TESS planet-candidate lists from independent searches, one table:
     Montalto+2020 (DIAmante), Olmschenk+2021 (neural network), Cacciapuoti+2022 (Planet
-    Hunters TESS 'Triple-9'), Melton+2024 (DTARPS-S, incl. the Galactic-plane list)."""
+    Hunters TESS 'Triple-9'), Melton+2024 (DTARPS-S, incl. the Galactic-plane list), plus
+    MANUAL_LITERATURE (Bashi+2026)."""
     def build(log):
         parts = []
         t = _vizier_table("J/MNRAS/498/1726/table7", ["TIC", "RA_ICRS", "DE_ICRS", "p"], log)
@@ -216,6 +232,7 @@ def literature_candidates(refresh=False, log=print):
             t = _vizier_table(f"J/AJ/167/203/{tab}", ["TIC", "RA_ICRS", "DE_ICRS", "Period"], log)
             parts.append(pd.DataFrame({"tic": t["TIC"], "ra": t["RA_ICRS"], "dec": t["DE_ICRS"], "period": t["Period"],
                                        "disposition": "PC", "catalog": "DTARPS-S (Melton+2024)"}))
+        parts.append(pd.DataFrame(MANUAL_LITERATURE))
         df = pd.concat(parts, ignore_index=True)
         df = df[pd.to_numeric(df["tic"], errors="coerce").notna()]
         df["tic"] = df["tic"].astype("int64")
@@ -599,7 +616,7 @@ def catalog_list():
         ("CTOI (ExoFOP)", "community planet candidates", "TIC id; position"),
         ("NASA Exoplanet Archive pscomppars", "confirmed planets", "TIC or Gaia DR3 id"),
         ("Kepler KOI, K2 candidates (Archive)", "planet candidates / dispositions", "position"),
-        ("DIAmante, Olmschenk+2021, PHT Triple-9, DTARPS-S", "published TESS candidates", "TIC id; position"),
+        ("DIAmante, Olmschenk+2021, PHT Triple-9, DTARPS-S, Bashi+2026", "published TESS candidates", "TIC id; position"),
         ("Gaia DR3 vari_planetary_transit", "Gaia transit candidates", "Gaia id; position"),
         ("SIMBAD", "object type; literature planets attached to the star", "Gaia DR3 identifier"),
         ("TESS EB (Prša+2022)", "eclipsing binaries, 2-min targets", "TIC id; position"),

@@ -75,7 +75,15 @@ def epochs_in(t, period, t0):
 
 # ---------------------------------------------------------------- light-curve tests
 
-def prepare(sectors, cfg: VetTaskConfig):
+def transit_mask(t, ephem, widths=1.0):
+    """True within +-widths durations of each transit of ephem = (period, t0, duration)."""
+    if ephem is None:
+        return None
+    P, t0, dur = ephem
+    return np.abs((t - t0 + 0.5 * P) % P - 0.5 * P) < widths * dur
+
+
+def prepare(sectors, cfg: VetTaskConfig, ephem=None):
     """Detrended, binned light curve like the search's, plus per-sector gap edges from the
     unbinned data (momentum dumps show up as short gaps once flagged cadences are dropped)."""
     ts, ys, es, sec_of, edges, texps = [], [], [], [], [], []
@@ -91,7 +99,9 @@ def prepare(sectors, cfg: VetTaskConfig):
         cad = np.median(np.diff(t))
         gap = np.flatnonzero(np.diff(t) > max(3 * cad, 20 / 1440))
         edges.append(np.r_[t[0], t[gap], t[gap + 1], t[-1]])
-        ok, flat = detrend(t, f, cfg.window_days)
+        # With the candidate's ephemeris, its transits are masked out of the trend: the
+        # biweight otherwise shaves part of the depth off (and more off long transits).
+        ok, flat = detrend(t, f, cfg.window_days, mask=transit_mask(t, ephem))
         t, f, e = t[ok], flat[ok], e[ok]
         texp = exptime / 86400
         if exptime < cfg.bin_minutes * 60 * 0.75:
@@ -1191,7 +1201,7 @@ def tess_vet(payload, ctx):
             extras.append(ex)
         except Exception:
             pass
-    lc = prepare(sectors, cfg)
+    lc = prepare(sectors, cfg, ephem=(P, t0, dur))
     tests = []
     files = {}
     if lc is None:

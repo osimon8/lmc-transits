@@ -1,7 +1,7 @@
 {
   "about": "Regression cases for the deep vetting (lmc halo regress). Each must keep its expected outcome; a rule change that breaks one needs a reason recorded in docs/run-log.md. expect: 'not_fail' (verdict pass or warn), 'fail', 'warn_or_fail'. fail_test: if given, that test must fail.",
   "cases": [
-    {"name": "TOI-324.01 (real candidate)", "source": "halo", "job": "halo-search-v1", "tic": 156002449, "expect": "not_fail"},
+    {"name": "TOI-324.01 (TOI PC, likely EB: Rp > 22 Re and SPOC secondary per Bashi+2026; TRICERATOPS FPP 0.82): must not pass cleanly", "source": "halo", "job": "halo-search-v1", "tic": 156002449, "expect": "warn_or_fail"},
     {"name": "TOI-6342.01 (real candidate, grazing)", "source": "halo", "job": "halo-search-v1", "tic": 184739529, "expect": "not_fail"},
     {"name": "TIC 94043169: Gaia/ASAS EB 101\" away", "source": "halo", "job": "halo-search-v1", "tic": 94043169, "expect": "fail", "fail_test": "pixels"},
     {"name": "TIC 165795980: EB 4.7\" away (ZTF-confirmed; unresolved by TESS)", "source": "halo", "job": "halo-search-v1", "tic": 165795980, "expect": "warn_or_fail"},

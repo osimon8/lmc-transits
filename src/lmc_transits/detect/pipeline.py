@@ -31,6 +31,11 @@ class PipelineConfig:
     max_gap_frac: float | None = None
     gap_days: float = 0.5           # a gap is a break in the data longer than this
     near_gap_days: float = 0.5      # a transit this close to a gap edge counts as "at a gap"
+    # Re-evaluate the chosen peak at P/3, P/2, 2P, 3P (every phase for the longer ones) and
+    # keep the most significant (Bashi et al. 2026). Without it a planet found at half its
+    # period shows "odd/even" differences and is called an EB (TIC 263176654). 0 = off;
+    # otherwise the minimum SNR gain (fraction) to switch.
+    alias_refit: float = 0.0
 
 
 def _empty_row(object_id, n_raw, n_used, reason):
@@ -85,9 +90,12 @@ def process_star(df, mag_r=np.nan, cfg: PipelineConfig | None = None, return_det
             best, rank = res.peaks[0], 0
             gap_frac = gap_fraction(lc.t, best.period, best.t0, best.duration, cfg.gap_days, cfg.near_gap_days)
     m = vet(lc, k, best.period, best.t0, best.duration, mag_r, cfg.vet, rstar=rstar, mstar=mstar)
+    period, t0, alias = best.period, best.t0, 1.0
+    if cfg.alias_refit:
+        period, t0, alias, m = _alias_refit(lc, k, best, m, mag_r, cfg, rstar, mstar)
     row = {
         "object_id": lc.object_id, "n_points": lc.n_raw, "n_used": lc.n, "n_bands": len(lc.bands),
-        "baseline": lc.baseline, "period": best.period, "t0": best.t0 + lc.t_ref,
+        "baseline": lc.baseline, "period": period, "t0": t0 + lc.t_ref, "alias_factor": alias,
         "duration": best.duration, "sde": res.sde, "power_median": res.power_median,
         "power_std": res.power_std,
         "peak_rank": rank, "gap_frac": gap_frac,
@@ -108,6 +116,27 @@ def process_star(df, mag_r=np.nan, cfg: PipelineConfig | None = None, return_det
             row[f"depth_{b}"] = row[f"depth_err_{b}"] = row[f"err_scale_{b}"] = np.nan
     row["runtime_s"] = time.perf_counter() - t_start
     return (row, lc, res) if return_details else row
+
+
+def _alias_refit(lc, k, best, m, mag_r, cfg, rstar, mstar):
+    """The most significant of the peak's period aliases (see PipelineConfig.alias_refit)."""
+    P, t0 = best.period, best.t0
+    cands = [(f, P / f, t0) for f in (2, 3)]
+    cands += [(1 / f, P * f, t0 + j * P) for f in (2, 3) for j in range(f)]
+    choice = (P, t0, 1.0, m)
+    base = m.get("snr") or 0.0
+    for fac, Pa, ta in cands:
+        if not (cfg.search.pmin <= Pa <= cfg.search.pmax):
+            continue
+        ma = vet(lc, k, Pa, ta, best.duration, mag_r, cfg.vet, rstar=rstar, mstar=mstar)
+        if (ma.get("n_events") or 0) < 2:
+            continue
+        if (ma.get("snr") or 0) > (choice[3].get("snr") or 0) and (ma.get("snr") or 0) > base * (1 + cfg.alias_refit):
+            choice = (Pa, ta, float(Pa / P), ma)
+    if choice[2] != 1.0:
+        mm = choice[3]
+        mm["flags"] = ",".join([f for f in mm["flags"].split(",") if f] + [f"alias_x{choice[2]:.3g}"])
+    return choice
 
 
 def gap_fraction(t, period, t0, duration, gap_days=0.5, near_days=0.5):

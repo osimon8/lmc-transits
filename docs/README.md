@@ -13,6 +13,10 @@ Start with the project [README](../README.md). Then:
 - [vetting.md](vetting.md): from a signal to a believable candidate. The null test
   (inverted light curves) and deep vetting (individual transits, apertures, centroids,
   TESScut difference images, Gaia neighbours and binarity), and what's left after that.
+- [ml-vetter.md](ml-vetter.md): the ML second opinion, its cross-validation and halo transfer check.
+- [literature-comparison.md](literature-comparison.md): how our search and vetting compare with
+  published work (Bashi+2026, LEO-Vetter, QLP, ExoMiner), and what we're adopting.
+- [references.md](references.md): every data set, catalogue, method and paper we use, and where.
 - [detection.md](detection.md): the transit-search engine shared by both tracks
   (multi-band box least squares, vetting statistics).
 - [simulation.md](simulation.md): Track B, the Rubin LSST LMC simulator, and why

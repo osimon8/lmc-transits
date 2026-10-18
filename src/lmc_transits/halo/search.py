@@ -46,6 +46,8 @@ class TessSearchConfig:
     with_null: bool = False
     # v2: skip BLS peaks whose transits mostly sit at data-gap edges (see PipelineConfig).
     max_gap_frac: float | None = None
+    # v3: re-evaluate the peak at P/3..3P and keep the most significant (PipelineConfig.alias_refit).
+    alias_refit: float = 0.0
     # Multi-signal search: the payload's star["mask"] lists known signals ({period, t0 (MJD),
     # duration}); their transits are cut out (+-mask_widths durations) before searching, and
     # up to ``multi`` further signals are found, each masked in turn (see search_masked).
@@ -64,10 +66,12 @@ class TessSearchConfig:
         return cls(**{k: v for k, v in (d or {}).items() if k in cls.__dataclass_fields__})
 
 
-def detrend(t, f, window_days):
+def detrend(t, f, window_days, mask=None):
+    """Biweight detrending; ``mask`` (True = in transit) keeps known transits out of the
+    trend, so they aren't partly flattened away (as LEO-Vetter / Bashi et al. 2026 do)."""
     from wotan import flatten
     flat = flatten(t, f, method="biweight", window_length=window_days, edge_cutoff=0.0,
-                   break_tolerance=0.5)
+                   break_tolerance=0.5, mask=mask)
     ok = np.isfinite(flat)
     return ok, flat
 
@@ -127,7 +131,7 @@ def pipeline_config(cfg: TessSearchConfig, df):
         prep=PrepConfig(season_offsets=False, min_points_per_band=20),
         search=SearchConfig(pmin=cfg.pmin, pmax=pmax, band_factors={}, backend=cfg.backend,
                             min_baseline=None),
-        vet=vet, min_points=200, max_gap_frac=cfg.max_gap_frac)
+        vet=vet, min_points=200, max_gap_frac=cfg.max_gap_frac, alias_refit=cfg.alias_refit)
 
 
 def null_transform(sectors, mode):
