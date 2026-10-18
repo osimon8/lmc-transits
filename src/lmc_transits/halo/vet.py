@@ -289,6 +289,130 @@ def _depth_fixed(t, f, period, t0, dur, window):
     return float(np.mean(y[out]) - np.mean(y[inn])), float(sig * np.sqrt(1 / inn.sum() + 1 / out.sum()))
 
 
+def _depth_at(sectors, period, t0, dur, method="biweight", window=0.75):
+    """Depth and error at a fixed ephemeris, each sector normalised, gap-trimmed and
+    detrended separately with ``method``/``window`` (wotan), then combined."""
+    from wotan import flatten
+    ts, ys = [], []
+    for _, t, f, e, _ in sectors:
+        ok = np.isfinite(t) & np.isfinite(f)
+        t, f = t[ok], f[ok]
+        if len(t) < 100:
+            continue
+        o = np.argsort(t)
+        t, f = t[o], f[o] / np.nanmedian(f[o])
+        keep = ~after_gaps(t, 0.25)
+        t, f = t[keep], f[keep]
+        try:
+            flat = flatten(t, f, method=method, window_length=window, edge_cutoff=0.0, break_tolerance=0.5)
+        except Exception:
+            continue
+        good = np.isfinite(flat)
+        ts.append(t[good])
+        ys.append(flat[good] - 1)
+    if not ts:
+        return np.nan, np.nan
+    t, y = np.concatenate(ts), np.concatenate(ys)
+    x = (t - t0 + 0.5 * period) % period - 0.5 * period
+    inn = np.abs(x) < 0.4 * dur
+    out = (np.abs(x) > 0.75 * dur) & (np.abs(x) < 3 * dur)
+    if inn.sum() < 3 or out.sum() < 10:
+        return np.nan, np.nan
+    sig = 1.4826 * np.median(np.abs(np.diff(y))) / np.sqrt(2)
+    return float(np.mean(y[out]) - np.mean(y[inn])), float(sig * np.sqrt(1 / inn.sum() + 1 / out.sum()))
+
+
+DETRENDINGS = [("biweight", 0.75), ("biweight", 0.5), ("biweight", 1.5), ("median", 0.75), ("hspline", 1.0)]
+
+
+def test_detrending(sectors, period, t0, dur):
+    """Is the signal an artefact of our processing? Measure it with several detrendings
+    (window widths and filters); a transit keeps its SNR, a processing artefact doesn't."""
+    res = []
+    for method, w in DETRENDINGS:
+        if w < 2.5 * dur:                 # a window shorter than ~2.5 transit durations eats the transit
+            continue
+        d, e = _depth_at(sectors, period, t0, dur, method, w)
+        if np.isfinite(d) and e > 0:
+            res.append({"method": f"{method} {w} d", "depth": d, "snr": d / e})
+    if len(res) < 2:
+        return _verdict("detrending", "n/a", "too few usable detrendings")
+    snrs = np.array([r["snr"] for r in res])
+    ref = snrs[0]
+    nums = dict(methods=[r["method"] for r in res], snrs=[float(x) for x in snrs], depths=[float(r["depth"]) for r in res])
+    lo = float(snrs.min())
+    if ref > 7 and lo < 0.5 * ref and lo < 5:
+        worst = res[int(np.argmin(snrs))]["method"]
+        return _verdict("detrending", "fail", f"signal depends on the detrending: SNR {ref:.1f} with ours, {lo:.1f} with {worst}", **nums)
+    if lo < 0.7 * ref:
+        return _verdict("detrending", "warn", f"SNR varies with the detrending ({lo:.1f}-{snrs.max():.1f})", **nums)
+    return _verdict("detrending", "pass", f"same signal with {len(res)} detrendings (SNR {lo:.1f}-{snrs.max():.1f})", **nums)
+
+
+def test_products(tic, used, period, t0, dur, events, cache_dir, window=0.75, max_sectors=4, log=print):
+    """Is the dip in other, independent reductions of the same data? For the sectors with
+    the most transits, measure the dip in every other available product (TGLC, TESS-SPOC,
+    QLP, SPOC) and compare with the product the search used. TGLC fits and subtracts
+    neighbours' light using Gaia: a dip that largely vanishes there comes from a neighbour."""
+    from . import tess
+    try:
+        prods = tess.all_products(tic)
+    except Exception as e:
+        return _verdict("products", "n/a", f"MAST query failed: {str(e)[:60]}")
+    used_uri = {u["uri"] for u in used}
+    counts = {}
+    for r in events:
+        counts[r["sector"]] = counts.get(r["sector"], 0) + 1
+    sectors = sorted(counts, key=lambda s: -counts[s])[:max_sectors]
+    by_prov = {}
+    for sec in sectors:
+        prim = [u for u in used if int(u["sector"]) == sec]
+        alts = [p for p in prods if p["sector"] == sec and p["uri"] not in used_uri]
+        if not prim or not alts:
+            continue
+        def depth(prod):
+            path = tess.download(prod["uri"], cache_dir)
+            t, f, e = tess.read_lightcurve(path, prod["provenance"])
+            return _depth_at([(sec, t, f, e, prod["exptime"])], period, t0, dur, "biweight", window)
+        try:
+            d0, e0 = depth(prim[0])
+        except Exception:
+            continue
+        if not (np.isfinite(d0) and e0 > 0):
+            continue
+        for a in alts:
+            try:
+                d1, e1 = depth(a)
+            except Exception as ex:
+                log(f"products: {a['provenance']} s{sec}: {ex}")
+                continue
+            if np.isfinite(d1) and e1 > 0:
+                by_prov.setdefault(a["provenance"], []).append((d0, e0, d1, e1))
+    if not by_prov:
+        return _verdict("products", "n/a", "no other reduction of the transit sectors")
+    summary, verdict, reasons = {}, "pass", []
+    for prov, rows in by_prov.items():
+        d0, e0, d1, e1 = (np.array(x) for x in zip(*rows))
+        w0, w1 = 1 / e0**2, 1 / e1**2
+        D0, D1 = np.sum(w0 * d0) / w0.sum(), np.sum(w1 * d1) / w1.sum()
+        E0, E1 = 1 / np.sqrt(w0.sum()), 1 / np.sqrt(w1.sum())
+        ratio = D1 / D0 if D0 > 0 else np.nan
+        z = (D0 - D1) / np.hypot(E0, E1)
+        summary[prov] = {"ratio": float(ratio), "sigma": float(z), "depth": float(D1), "err": float(E1), "n_sectors": len(rows)}
+        if D1 / E1 < 3 and D0 / E0 > 6 and z > 3:
+            verdict = "fail"
+            reasons.append(f"absent in {prov} ({1e6 * D1:.0f} +- {1e6 * E1:.0f} ppm vs {1e6 * D0:.0f})")
+        elif prov == "TGLC" and ratio < 0.4 and z > 3:
+            verdict = "fail"
+            reasons.append(f"mostly gone in Gaia-deblended TGLC photometry ({ratio:.2f}x): light from a neighbour")
+        elif ratio < 0.6 and z > 3 and verdict != "fail":
+            verdict = "warn"
+            reasons.append(f"shallower in {prov} ({ratio:.2f}x, {z:.1f} sigma)")
+    if verdict == "pass":
+        reasons.append("dip present in " + ", ".join(f"{p} ({v['ratio']:.2f}x)" for p, v in summary.items()))
+    return _verdict("products", verdict, "; ".join(reasons), products=summary)
+
+
 def test_aperture(extras, period, t0, dur, window):
     """QLP small / default / large apertures: depths at the fixed ephemeris, combined over sectors."""
     acc = {k: [] for k in ("sml", "mid", "lag")}
@@ -903,6 +1027,9 @@ def tess_vet(payload, ctx):
         files[f"tic{tic}_events.png"] = events_figure(tic, lc, events, P, t0, dur, shape)
     tests.append(test_aperture(extras, P, t0, dur, cfg.window_days))
     tests.append(test_centroid(extras, P, t0, dur, depth))
+    if lc is not None:
+        tests.append(test_detrending(sectors, P, t0, dur))
+        tests.append(test_products(tic, star["sectors"], P, t0, dur, events, ctx.cache_dir, cfg.window_days, log=ctx.log))
     gaia = payload.get("gaia") or {}
     nb = payload.get("neighbours") or []
     g_t = gaia.get("g")

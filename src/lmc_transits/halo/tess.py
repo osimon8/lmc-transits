@@ -96,6 +96,30 @@ def _fetch(url, path):
     os.replace(tmp, path)
 
 
+def all_products(tic):
+    """Every TESS light curve of one star: [{sector, provenance, exptime, uri}], all products
+    per sector (not just the preferred one), for cross-checks between reductions."""
+    from astroquery.mast import Observations
+    for attempt in range(4):
+        try:
+            obs = Observations.query_criteria(target_name=str(int(tic)), dataproduct_type="timeseries",
+                                              obs_collection=["TESS", "HLSP"], provenance_name=list(PREFERENCE))
+            break
+        except Exception:
+            if attempt == 3:
+                raise
+            time.sleep(5 * 2 ** attempt)
+    out = []
+    for r in obs:
+        uri, exp, prov = str(r["dataURL"]), float(r["t_exptime"]), str(r["provenance_name"])
+        if prov == "SPOC" and exp < 60:
+            continue
+        if not (uri.endswith("_lc.fits") or uri.endswith("_llc.fits")):
+            continue
+        out.append({"sector": int(r["sequence_number"]), "provenance": prov, "exptime": exp, "uri": uri})
+    return out
+
+
 def download(uri, cache_dir, retries=4):
     """Fetch a TESS product into the worker cache (cached files are reused): from the AWS
     open-data bucket when the product is there, else from MAST."""

@@ -68,7 +68,10 @@ def submit_search(coord, inventory_job="halo-inventory-v2", job_id="halo-search-
     cfg = {"window_days": 0.75, "bin_minutes": 10.0, "pmin": 0.5, "pmax": 20.0, "snr_min": 9.0,
            "backend": "auto", **(search_config or {})}
     total = added = 0
-    for pop, prio in POP_PRIORITY.items():
+    # Every population present (halo, control, calibration...); POP_PRIORITY only sets the order.
+    pops = sorted(m["population"].dropna().unique(), key=lambda p: -POP_PRIORITY.get(p, 1))
+    for pop in pops:
+        prio = POP_PRIORITY.get(pop, 1)
         sub = m[m["population"] == pop]
         payloads = []
         # to_dict("records") keeps each column's dtype; iterrows() can upcast a row to float64,
