@@ -1150,7 +1150,7 @@ def tess_vet(payload, ctx):
     table = pa.Table.from_pandas(pd.DataFrame([row]), preserve_index=False)
     result = {"object_id": tic, "disposition": verdict, "snr": cand.get("snr"), "period": P, "depth": depth,
               "duration": dur, "flags": ",".join(f"{t['test']}:{t['verdict']}" for t in tests),
-              "extra": {"report": report}, "plot": f"tic{tic}_pixels.png" if panels else (f"tic{tic}_events.png" if files else None)}
+              "extra": {"report": _finite(report)}, "plot": f"tic{tic}_pixels.png" if panels else (f"tic{tic}_events.png" if files else None)}
     return TaskResult(table=table, results=[result], files=files, summary={"n_objects": 1, "verdict": verdict})
 
 

@@ -43,6 +43,18 @@ STATIC = Path(__file__).parent / "static"
 DOCS = Path(__file__).resolve().parents[3] / "docs"
 
 
+def _no_nan(x):
+    """NaN/inf -> None, recursively: JSON responses can't carry them (stored results sometimes do)."""
+    import math
+    if isinstance(x, dict):
+        return {k: _no_nan(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [_no_nan(v) for v in x]
+    if isinstance(x, float) and not math.isfinite(x):
+        return None
+    return x
+
+
 def payload_summary(kind, payload):
     """One line on what a task works on, for the dashboard ("TIC 123 · accreted · 5 sectors")."""
     try:
@@ -468,10 +480,13 @@ def _routes(app):
                              " v.detail AS vet_detail, h.status AS review, h.detail AS review_detail" + frm +
                              f" ORDER BY {col} NULLS LAST LIMIT ? OFFSET ?", (*args, limit, offset))
         for r in rows:
-            r["extra"] = json.loads(r["extra"] or "{}")
-            r["known_detail"] = json.loads(r["known_detail"]) if r["known_detail"] else None
-            r["vet_detail"] = json.loads(r["vet_detail"]) if r["vet_detail"] else None
-            r["review_detail"] = json.loads(r["review_detail"]) if r["review_detail"] else None
+            r["extra"] = _no_nan(json.loads(r["extra"] or "{}"))
+            r["known_detail"] = _no_nan(json.loads(r["known_detail"])) if r["known_detail"] else None
+            r["vet_detail"] = _no_nan(json.loads(r["vet_detail"])) if r["vet_detail"] else None
+            r["review_detail"] = _no_nan(json.loads(r["review_detail"])) if r["review_detail"] else None
+            for k in ("snr", "period", "depth", "duration"):
+                if isinstance(r.get(k), float) and r[k] != r[k]:
+                    r[k] = None
             if r["extra"].get("gaia_dr3") is not None:
                 r["extra"]["gaia_dr3"] = str(r["extra"]["gaia_dr3"])     # > 2**53: keep exact in JS
             if r["extra"].get("source_id") is not None:
