@@ -19,6 +19,9 @@ Start with the project [README](../README.md). Then:
   the LMC itself turned out to be out of reach.
 - [targets.md](targets.md): other targets and future data (Sagittarius dwarf,
   ω Cen, accreted halo, Roman, PLATO, Gaia DR4).
+- [scaling.md](scaling.md): broadening the search beyond the halo sample. What one star
+  costs, how big "every TESS star" is, which niches are worth searching, and what must
+  change first.
 - [data-sources.md](data-sources.md): survey of usable datasets, for the LMC (Track B) and
   for checking and extending the halo-star search (Track A).
 
