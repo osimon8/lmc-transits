@@ -274,6 +274,11 @@ def _gaia_by_ids(query, ids, log, chunk=200):
         q = query.format(ids=",".join(str(x) for x in part))
         for attempt in range(2):
             try:
+                from .gaia import _run_sync
+                return [_run_sync(q)]
+            except Exception as e:
+                err = e
+            try:
                 df = Gaia.launch_job_async(q, verbose=False).get_results().to_pandas()
                 df.columns = [c.lower() for c in df.columns]
                 return [df]

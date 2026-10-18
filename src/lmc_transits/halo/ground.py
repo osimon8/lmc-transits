@@ -201,7 +201,7 @@ def ztf_check(search_job="halo-search-v1", statuses=None, workers=6, log=print, 
     candidates), writing jobs/<search_job>/<out_name> (ztf.json is what vet_report reads)."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from .gaia import build_targets
+    from .gaia import all_targets
     from .jobs import job_results
     from .search import BTJD_TO_MJD  # noqa: F401  (t0 in the job results is already MJD)
     d = config.DATA_DIR / "jobs" / search_job
@@ -211,7 +211,7 @@ def ztf_check(search_job="halo-search-v1", statuses=None, workers=6, log=print, 
         kn = kn[kn["status"].isin(statuses)]
     full = job_results(search_job, columns=["object_id", "period", "t0", "duration", "depth"]).drop_duplicates("object_id")
     c = kn[["object_id", "source_id", "status"]].merge(full, on="object_id")
-    targets = build_targets(log=lambda *a: None).set_index("source_id")
+    targets = all_targets(log=lambda *a: None).set_index("source_id")
     nb = pd.read_parquet(config.DATA_DIR / "catalogs" / "near_gaia_all_r160.parquet")
     path = d / out_name
     done = json.loads(path.read_text()) if path.exists() else {}

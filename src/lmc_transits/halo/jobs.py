@@ -10,10 +10,10 @@ import numpy as np
 import pandas as pd
 
 from .. import config
-from .gaia import build_targets
+from .gaia import all_targets, build_targets
 from .handlers import STAR_EXTRA
 
-POP_PRIORITY = {"accreted": 2, "unclassified": 1, "in_situ": 0}
+POP_PRIORITY = {"accreted": 2, "unclassified": 1, "in_situ": 0, "thin_disc": 1, "thick_disc": 1}
 
 
 def job_results(job_id, columns=None):
@@ -36,8 +36,8 @@ def job_results(job_id, columns=None):
     return pd.concat(parts, ignore_index=True)
 
 
-def submit_inventory(coord, job_id="halo-inventory-v2", batch=200, log=print):
-    targets = build_targets(log=log)
+def submit_inventory(coord, job_id="halo-inventory-v2", batch=200, log=print, targets=None):
+    targets = build_targets(log=log) if targets is None else targets
     if not pd.api.types.is_integer_dtype(targets["dr2_source_id"]):
         raise ValueError("targets.parquet has float DR2 ids (precision lost); rebuild with `lmc halo targets --refresh`")
     t = targets[targets["dwarf_or_subgiant"] & targets["dr2_source_id"].notna()].sort_values("source_id")
@@ -54,7 +54,7 @@ def search_targets(inventory_job):
     if inv.empty:
         return inv
     inv = inv[inv["n_sectors"] > 0].drop_duplicates("source_id")
-    targets = build_targets()
+    targets = all_targets(log=lambda *a: None)
     m = inv.merge(targets, on="source_id", how="left", suffixes=("", "_gaia"))
     return m
 
@@ -138,7 +138,7 @@ def known_check(coord, job_id="halo-search-v1", refresh=False, log=print, **cfg)
                         "source_id": [int(r["extra"]["gaia_dr3"]) if r["extra"].get("gaia_dr3") else None for r in rows],
                         "period": [r["period"] for r in rows], "disposition": [r["disposition"] for r in rows]})
     res["source_id"] = res["source_id"].astype("Int64")
-    stars = build_targets(log=log)
+    stars = all_targets(log=log)
     log(f"{job_id}: reading every star's best period (for period pile-ups)…")
     allp = job_results(job_id, columns=["period"])["period"].values
     kc = known.KnownConfig(**cfg)
@@ -180,7 +180,7 @@ def vet_payloads(search_job="halo-search-v1", inventory_job="halo-inventory-v2",
     full = full.rename(columns={"disposition": "disp_full"}).drop_duplicates("object_id")
     c = kn[["object_id", "source_id", "status"]].merge(full, on="object_id", how="left")
     m = search_targets(inventory_job).drop_duplicates("tic").set_index("tic")
-    targets = build_targets(log=log).set_index("source_id")
+    targets = all_targets(log=log).set_index("source_id")
     sids = c["source_id"].astype("int64").values
     ra = targets.loc[sids, "ra"].values
     dec = targets.loc[sids, "dec"].values
@@ -500,3 +500,74 @@ def _md_table(df, detail=False):
         rows.append(f"| {r['object_id']} | {r['source_id']} | {r['status']} | {r['period']:.5f} | {r['snr']:.1f} | "
                     f"{r['depth'] * 1e3:.2f} | {rp} | {r.get('final') or '–'} | {str(r.get('reasons') or '').replace('|', '/')} |")
     return "\n".join(rows) + "\n"
+
+
+SEARCH_V2 = {"window_days": 0.75, "bin_minutes": 10.0, "pmin": 0.5, "pmax": 20.0, "snr_min": 9.0, "backend": "auto",
+             "with_null": True, "max_gap_frac": 0.5}
+
+
+def submit_control(coord, inventory_job="control-inventory-v1", search_job="control-search-v2", log=print):
+    """Inventory, then (once the inventory has finished) the v2 search, for the disc control
+    samples in control_targets.parquet. Re-run to submit the search after the inventory."""
+    ctrl = pd.read_parquet(config.DATA_DIR / "halo" / "control_targets.parquet")
+    submit_inventory(coord, inventory_job, log=log, targets=ctrl)
+    j = coord.get(f"/api/jobs/{inventory_job}").json()
+    if (j["counts"].get("done", 0)) < j["total"]:
+        log(f"{inventory_job}: {j['counts'].get('done', 0)}/{j['total']} done; re-run to submit {search_job} when it finishes")
+        return
+    submit_search(coord, inventory_job, search_job, SEARCH_V2, description="v2 BLS search of the disc control samples", log=log)
+
+
+def submit_inject(coord, job_id="inject-v2", inventory_jobs=("halo-inventory-v2", "control-inventory-v1"),
+                  stars_per_population=2000, planets_per_star=4, seed=1, log=print):
+    """Injection-recovery: ``stars_per_population`` random searched stars of each population
+    (halo: accreted / unclassified / in_situ; control: thin_disc / thick_disc), each with
+    ``planets_per_star`` synthetic planets (halo/inject.py), searched with the v2 config."""
+    from .inject import draw
+    rng = np.random.default_rng(seed)
+    parts = []
+    for inv in inventory_jobs:
+        m = search_targets(inv)
+        if len(m):
+            parts.append(m)
+    m = pd.concat(parts, ignore_index=True).drop_duplicates("tic")
+    payloads = []
+    for pop, g in m.groupby("population"):
+        g = g.sample(min(stars_per_population, len(g)), random_state=int(rng.integers(1 << 31)))
+        for r in g.sort_values("tic").to_dict("records"):
+            star = {"tic": int(r["tic"]), "sectors": json.loads(r["sectors"])}
+            for k in STAR_EXTRA:
+                if k in r and pd.notna(r[k]):
+                    v = r[k]
+                    star[k] = v.item() if isinstance(v, np.generic) else v
+            days = len({int(s["sector"]) for s in star["sectors"]}) * 27.0
+            pmax = float(min(20.0, max(1.0, days / 3.0)))
+            payloads.append({"star": star, "planets": draw(rng, planets_per_star, 0.5, pmax)})
+        log(f"  {pop}: {min(stars_per_population, len(g))} stars")
+    cfg = {k: v for k, v in SEARCH_V2.items() if k != "with_null"}
+    res = coord.submit(job_id, "tess_inject", payloads, description="injection-recovery (completeness) on real light curves",
+                       config=cfg, priority=0, prefers_gpu=True, max_attempts=4)
+    log(f"{job_id}: {res['submitted']} stars ({res['added']} new), {planets_per_star} planets each")
+    return res
+
+
+def completeness(job_id="inject-v2", log=print):
+    """Recovered fraction by population, period and planet size (writes jobs/<job>/completeness.csv)."""
+    df = job_results(job_id)
+    if df.empty:
+        log("no injection results yet")
+        return df
+    df["P_bin"] = pd.cut(df["inj_period"], [0.5, 1, 2, 5, 10, 20.01], right=False)
+    df["R_bin"] = pd.cut(df["inj_rp_rjup"], [0.3, 0.5, 0.8, 1.2, 2.01], right=False)
+    tab = df.groupby(["population", "R_bin", "P_bin"], observed=False)["recovered"].agg(["mean", "size"]).unstack("P_bin")
+    out = config.DATA_DIR / "jobs" / job_id / "completeness.csv"
+    tab.to_csv(out)
+    log(df.groupby("population")["recovered"].agg(["mean", "size"]).to_string())
+    log(tab.to_string())
+    return tab
+
+
+def submit_halo_v2(coord, inventory_job="halo-inventory-v2", job_id="halo-search-v2", log=print):
+    """The halo search again with the v2 search (built-in null, gap-aware peaks), so halo and
+    disc control samples are searched by identical code and settings."""
+    return submit_search(coord, inventory_job, job_id, SEARCH_V2, description="v2 BLS search of halo stars", log=log)

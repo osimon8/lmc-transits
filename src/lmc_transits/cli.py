@@ -140,6 +140,24 @@ def cmd_halo_vet_report(args):
     vet_report(_coord(args), args.job, args.vet_job, args.null_job)
 
 
+def cmd_halo_v2(args):
+    from .halo.jobs import submit_halo_v2
+    submit_halo_v2(_coord(args))
+
+
+def cmd_halo_control(args):
+    from .halo.jobs import submit_control
+    submit_control(_coord(args))
+
+
+def cmd_halo_inject(args):
+    from .halo.jobs import completeness, submit_inject
+    if args.report:
+        completeness(args.job)
+    else:
+        submit_inject(_coord(args), args.job, stars_per_population=args.stars, planets_per_star=args.planets)
+
+
 def cmd_halo_notable(args):
     from .halo.notable import build
     build(_coord(args), args.job, args.vet_job)
@@ -289,6 +307,16 @@ def main(argv=None):
     x.add_argument("--vet-job", help="default <job>-vet-v2")
     x.add_argument("--null-job", help="default <job>-null-invert")
     x.set_defaults(fn=cmd_halo_vet_report)
+    x = hs.add_parser("search-v2", help="submit the v2 search (built-in null, gap-aware peaks) of the halo stars")
+    x.set_defaults(fn=cmd_halo_v2)
+    x = hs.add_parser("control", help="disc control samples: submit the inventory, then (re-run) the v2 search")
+    x.set_defaults(fn=cmd_halo_control)
+    x = hs.add_parser("inject", help="injection-recovery job (completeness), or --report for the completeness table")
+    x.add_argument("--job", default="inject-v2")
+    x.add_argument("--stars", type=int, default=2000, help="stars per population")
+    x.add_argument("--planets", type=int, default=4, help="synthetic planets per star")
+    x.add_argument("--report", action="store_true")
+    x.set_defaults(fn=cmd_halo_inject)
     x = hs.add_parser("notable", help="halo EBs and few-transit events from the EB vetting job -> docs/notable.md")
     x.add_argument("--job", default="halo-search-v1", help="search job")
     x.add_argument("--vet-job", help="default <job>-ebvet-v1")

@@ -41,6 +41,11 @@ class TessSearchConfig:
     # Null test: "invert" searches 2 - flux (dips become bumps, bumps become dips), so every
     # "detection" is noise or systematics with the same statistics as the real search.
     null: str = ""
+    # v2: also search the inverted light curve in the same task and record its best signal
+    # (null_snr, null_period, null_disposition): a per-star noise reference for free.
+    with_null: bool = False
+    # v2: skip BLS peaks whose transits mostly sit at data-gap edges (see PipelineConfig).
+    max_gap_frac: float | None = None
     vet: dict = field(default_factory=dict)
 
     @classmethod
@@ -111,7 +116,7 @@ def pipeline_config(cfg: TessSearchConfig, df):
         prep=PrepConfig(season_offsets=False, min_points_per_band=20),
         search=SearchConfig(pmin=cfg.pmin, pmax=pmax, band_factors={}, backend=cfg.backend,
                             min_baseline=None),
-        vet=vet, min_points=200)
+        vet=vet, min_points=200, max_gap_frac=cfg.max_gap_frac)
 
 
 def null_transform(sectors, mode):
@@ -136,6 +141,11 @@ def search(tic, sectors, star, cfg: TessSearchConfig):
     row, lc, res = process_star(df, np.nan, pcfg, return_details=True, rstar=rstar, mstar=mstar)
     row["n_sectors"] = int(df["band"].nunique())
     row["pmax_searched"] = pcfg.search.pmax
+    if cfg.with_null and not cfg.null:
+        from dataclasses import replace
+        nrow, _, _ = search(tic, sectors, star, replace(cfg, null="invert", with_null=False))
+        row["null_snr"], row["null_period"] = nrow.get("snr"), nrow.get("period")
+        row["null_disposition"] = nrow.get("disposition")
     return row, lc, res
 
 

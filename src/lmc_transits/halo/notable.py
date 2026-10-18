@@ -66,7 +66,7 @@ def true_period(row):
 
 
 def build(coord, search_job="halo-search-v1", vet_job=None, log=print):
-    from .gaia import build_targets
+    from .gaia import all_targets
     from .jobs import fetch_results, job_results
     vet_job = vet_job or f"{search_job}-ebvet-v1"
     d = config.DATA_DIR / "jobs" / search_job
@@ -80,7 +80,7 @@ def build(coord, search_job="halo-search-v1", vet_job=None, log=print):
             "star_v_toomre", "star_ecc", "star_lz", "star_gse_kin", "star_retro_kin", "star_source_id"]
     full = job_results(search_job, columns=cols).drop_duplicates("object_id").set_index("object_id")
     kn = pd.read_parquet(d / "known.parquet").set_index("object_id")["status"]
-    targets = build_targets(log=lambda *a: None).set_index("source_id")
+    targets = all_targets(log=lambda *a: None).set_index("source_id")
     out = []
     for r in rows:
         tic = int(r["object_id"])

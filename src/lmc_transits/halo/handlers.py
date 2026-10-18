@@ -74,7 +74,8 @@ def tess_search(payload, ctx):
         extra["gaia_dr3"] = star.get("source_id")
         extra["n_sectors"] = row.get("n_sectors")
         extra["provenances"] = ",".join(sorted({s["provenance"] for s in star["sectors"]}))
-        for k in ("rp_rjup", "sde", "n_events", "odd_even_sigma", "sec_snr", "rho_star_implied"):
+        for k in ("rp_rjup", "sde", "n_events", "odd_even_sigma", "sec_snr", "rho_star_implied",
+                  "null_snr", "null_period", "null_disposition", "peak_rank", "gap_frac"):
             if k in row:
                 extra[k] = row[k]
         plot = None

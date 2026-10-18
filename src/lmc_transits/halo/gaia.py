@@ -68,13 +68,46 @@ def _where(plx_min=0.5, g_max=14.0, v_min=180.0):
 RANDOM_INDEX_MAX = 1_811_709_771   # Gaia DR3 has this many sources; random_index is 0..N-1
 
 
-def _run(query, log=print):
-    from astroquery.gaia import Gaia
-    Gaia.ROW_LIMIT = -1
-    job = Gaia.launch_job_async(query, verbose=False)
-    df = job.get_results().to_pandas()
+GAIA_SYNC = "https://gea.esac.esa.int/tap-server/tap/sync"
+
+
+def _run_sync(query, timeout=600):
+    """The archive's synchronous TAP endpoint, CSV out. Source ids are parsed as int64 (they
+    fit), never via float."""
+    import io
+
+    import httpx
+    r = httpx.post(GAIA_SYNC, data={"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "csv", "QUERY": query},
+                   timeout=timeout)
+    r.raise_for_status()
+    head = r.text.split("\n", 1)[0].lower().split(",")
+    ids = {c: "Int64" for c in head if c.endswith("source_id") or c == "n"}
+    df = pd.read_csv(io.StringIO(r.text), dtype=ids)
     df.columns = [c.lower() for c in df.columns]
     return df
+
+
+def _run(query, log=print, attempts=3):
+    """Run an ADQL query: synchronous endpoint first (the async job service has been the
+    flaky part of the archive), then an async job; retried with backoff."""
+    import time as _time
+    err = None
+    for attempt in range(attempts):
+        try:
+            return _run_sync(query)
+        except Exception as e:
+            err = e
+        try:
+            from astroquery.gaia import Gaia
+            Gaia.ROW_LIMIT = -1
+            df = Gaia.launch_job_async(query, verbose=False).get_results().to_pandas()
+            df.columns = [c.lower() for c in df.columns]
+            return df
+        except Exception as e:
+            err = e
+        log(f"  Gaia query failed ({str(err).strip()[:60]}); retrying")
+        _time.sleep(15 * (attempt + 1))
+    raise err
 
 
 def _run_paged(template, count_template, where, log=print, pages=8):
@@ -218,3 +251,16 @@ def build_targets(refresh=False, log=print):
     counts = halo["population"].value_counts().to_dict()
     log(f"{len(halo)} halo stars ({counts}); {int(halo['dwarf_or_subgiant'].sum())} dwarfs/subgiants -> {out}")
     return halo
+
+
+def all_targets(log=print):
+    """Halo targets plus the disc control samples (halo/control.py), when built: every star
+    any Track A job may refer to, with the same columns. Use this for joins on source_id."""
+    t = build_targets(log=log)
+    ctrl = HALO_DIR / "control_targets.parquet"
+    if ctrl.exists():
+        c = pd.read_parquet(ctrl)
+        t = pd.concat([t, c[[col for col in c.columns if col in t.columns or col == "matched_to"]]], ignore_index=True)
+        t["source_id"] = t["source_id"].astype("int64")
+        t["dr2_source_id"] = t["dr2_source_id"].astype("Int64")
+    return t.drop_duplicates("source_id")

@@ -26,6 +26,11 @@ class PipelineConfig:
     search: SearchConfig = field(default_factory=SearchConfig)
     vet: VetConfig = field(default_factory=VetConfig)
     min_points: int = 50
+    # Skip BLS peaks whose transits mostly sit next to data gaps (a common instrumental
+    # signal, e.g. TESS's 13.7-day orbit): choose the next peak instead. None = off.
+    max_gap_frac: float | None = None
+    gap_days: float = 0.5           # a gap is a break in the data longer than this
+    near_gap_days: float = 0.5      # a transit this close to a gap edge counts as "at a gap"
 
 
 def _empty_row(object_id, n_raw, n_used, reason):
@@ -42,7 +47,7 @@ FLOAT_COLUMNS = (
      "odd_even_sigma", "sec_depth", "sec_snr", "sec_scan_snr", "sec_scan_phase", "sec_scan_depth", "sec_scan_event_frac", "chrom_chi2", "chrom_frac",
      "chrom_p", "ellip_amp", "ellip_snr", "ellip2_amp", "ellip2_snr", "sin_p_amp", "sin_p_snr", "half_period_ratio",
      "double_period_ratio", "rho_star_implied", "mag_ref", "rstar_ms", "mstar_ms",
-     "duration_ratio", "rp_rjup", "rp_rjup_min", "depth_min", "runtime_s"]
+     "duration_ratio", "rp_rjup", "rp_rjup_min", "depth_min", "runtime_s", "gap_frac"]
     + [f"depth_{b}" for b in config.BANDS] + [f"depth_err_{b}" for b in config.BANDS]
     + [f"err_scale_{b}" for b in config.BANDS]
 )
@@ -69,16 +74,29 @@ def process_star(df, mag_r=np.nan, cfg: PipelineConfig | None = None, return_det
         row["runtime_s"] = time.perf_counter() - t_start
         return (row, lc, res) if return_details else row
 
-    best = res.peaks[0]
+    best, rank, gap_frac = res.peaks[0], 0, np.nan
+    if cfg.max_gap_frac is not None:
+        for i, pk in enumerate(res.peaks):
+            gap_frac = gap_fraction(lc.t, pk.period, pk.t0, pk.duration, cfg.gap_days, cfg.near_gap_days)
+            if gap_frac <= cfg.max_gap_frac:
+                best, rank = pk, i
+                break
+        else:
+            best, rank = res.peaks[0], 0
+            gap_frac = gap_fraction(lc.t, best.period, best.t0, best.duration, cfg.gap_days, cfg.near_gap_days)
     m = vet(lc, k, best.period, best.t0, best.duration, mag_r, cfg.vet, rstar=rstar, mstar=mstar)
     row = {
         "object_id": lc.object_id, "n_points": lc.n_raw, "n_used": lc.n, "n_bands": len(lc.bands),
         "baseline": lc.baseline, "period": best.period, "t0": best.t0 + lc.t_ref,
         "duration": best.duration, "sde": res.sde, "power_median": res.power_median,
         "power_std": res.power_std,
+        "peak_rank": rank, "gap_frac": gap_frac,
         "top_periods": [float(p.period) for p in res.peaks],
         "top_dchi2": [float(p.dchi2) for p in res.peaks],
     }
+    if cfg.max_gap_frac is not None and np.isfinite(gap_frac) and gap_frac > cfg.max_gap_frac:
+        # Every peak hugs the data gaps: keep the best, but say so.
+        m["flags"] = ",".join([f for f in m["flags"].split(",") if f] + ["gap_dominated"])
     depth_b, err_b = m.pop("depth_b"), m.pop("depth_err_b")
     row.update(m)
     for b in config.BANDS:
@@ -90,6 +108,23 @@ def process_star(df, mag_r=np.nan, cfg: PipelineConfig | None = None, return_det
             row[f"depth_{b}"] = row[f"depth_err_{b}"] = row[f"err_scale_{b}"] = np.nan
     row["runtime_s"] = time.perf_counter() - t_start
     return (row, lc, res) if return_details else row
+
+
+def gap_fraction(t, period, t0, duration, gap_days=0.5, near_days=0.5):
+    """Fraction of the transits (epochs with in-transit data) whose centre lies within
+    ``near_days`` of an edge of the data (start, end, or either side of a gap)."""
+    t = np.sort(t)
+    gaps = np.flatnonzero(np.diff(t) > gap_days)
+    edges = np.r_[t[0], t[gaps], t[gaps + 1], t[-1]]
+    ph = (t - t0) / period
+    ep = np.round(ph)
+    intr = np.abs(ph - ep) * period < duration / 2
+    eps = np.unique(ep[intr])
+    if not len(eps):
+        return np.nan
+    centres = t0 + eps * period
+    near = np.min(np.abs(centres[:, None] - edges[None, :]), axis=1) < near_days
+    return float(near.mean())
 
 
 def rows_to_table(rows):

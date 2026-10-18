@@ -18,6 +18,7 @@ HANDLERS = {
     "tess_inventory": "lmc_transits.halo.handlers:tess_inventory",
     "tess_search": "lmc_transits.halo.handlers:tess_search",
     "tess_vet": "lmc_transits.halo.vet:tess_vet",
+    "tess_inject": "lmc_transits.halo.inject:tess_inject",
 }
 
 

@@ -89,3 +89,19 @@ def test_s3_keys_for_tess_products():
     assert s3_key("mast:TESS/product/tess2025099153000-s0091-0000000000705264-0288-s_lc.fits") == \
         "tess/public/tid/s0091/0000/0000/0070/5264/tess2025099153000-s0091-0000000000705264-0288-s_lc.fits"
     assert s3_key("mast:JWST/product/x.fits") is None
+
+
+def test_gap_fraction_and_gap_aware_peak_choice():
+    from lmc_transits.detect.pipeline import gap_fraction
+    t = np.r_[np.arange(0, 12, 0.01), np.arange(14, 26, 0.01)]
+    # transits at 11.9 and 14.05 hug the gap; at 3.0 and 6.0 they don't
+    assert gap_fraction(t, 13.7, 11.9 - 13.7, 0.1) > 0.5
+    assert gap_fraction(t, 3.0, 3.0, 0.1) < 0.3
+
+
+def test_search_with_builtin_null():
+    rng = np.random.default_rng(1)
+    secs = inject_box(_sectors(rng), period=3.217, t0=1501.3, depth=2e-3, duration=0.11)
+    row, _, _ = search(123, secs, {"rad": 0.9, "mass": 0.85}, TessSearchConfig(snr_min=9, with_null=True, max_gap_frac=0.5))
+    assert row["disposition"] == "candidate"
+    assert "null_snr" in row and row["null_snr"] < row["snr"] / 2
