@@ -81,8 +81,11 @@ def _run_sync(query, timeout=600):
                    timeout=timeout)
     r.raise_for_status()
     head = r.text.split("\n", 1)[0].lower().split(",")
-    ids = {c: "Int64" for c in head if c.endswith("source_id") or c == "n"}
-    df = pd.read_csv(io.StringIO(r.text), dtype=ids)
+    types = {c: "Int64" for c in head if c.endswith("source_id") or c == "n"}
+    # Flag columns are strings of digits (e.g. GSP-Spec's 41 quality characters): parsed as
+    # numbers they'd lose their leading zeros, or overflow.
+    types.update({c: str for c in head if "flags" in c})
+    df = pd.read_csv(io.StringIO(r.text), dtype=types)
     df.columns = [c.lower() for c in df.columns]
     return df
 
@@ -254,13 +257,16 @@ def build_targets(refresh=False, log=print):
 
 
 def all_targets(log=print):
-    """Halo targets plus the disc control samples (halo/control.py), when built: every star
+    """Halo targets plus the disc control samples (halo/control.py) and the expanded halo
+    sample (halo/expand.py), when built: every star
     any Track A job may refer to, with the same columns. Use this for joins on source_id."""
     t = build_targets(log=log)
-    ctrl = HALO_DIR / "control_targets.parquet"
-    if ctrl.exists():
-        c = pd.read_parquet(ctrl)
-        t = pd.concat([t, c[[col for col in c.columns if col in t.columns or col == "matched_to"]]], ignore_index=True)
-        t["source_id"] = t["source_id"].astype("int64")
-        t["dr2_source_id"] = t["dr2_source_id"].astype("Int64")
+    for extra in ("control_targets.parquet", "expanded_targets.parquet"):
+        f = HALO_DIR / extra
+        if f.exists():
+            c = pd.read_parquet(f)
+            t = pd.concat([t, c[[col for col in c.columns if col in t.columns or col in ("matched_to", "v_tan")]]],
+                          ignore_index=True)
+    t["source_id"] = t["source_id"].astype("int64")
+    t["dr2_source_id"] = t["dr2_source_id"].astype("Int64")
     return t.drop_duplicates("source_id")

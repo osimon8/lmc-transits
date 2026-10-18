@@ -43,13 +43,20 @@ def query_disc(frac=0.02, refresh=False, log=print):
     # Slices of random_index small enough (~10k rows) for the archive's synchronous endpoint;
     # each is checked against a COUNT so a truncated answer can't go unnoticed.
     parts, step = [], max(1, ri // 24)
+    cache = HALO_DIR / "disc_slices"
+    cache.mkdir(parents=True, exist_ok=True)
     for lo in range(0, ri, step):
         hi = min(ri, lo + step)
+        f = cache / f"{lo}_{hi}.parquet"
+        if f.exists() and not refresh:
+            parts.append(pd.read_parquet(f))
+            continue
         w = BASE_WHERE.format(ri=hi) + f" AND g.random_index >= {lo}"
         n = int(_run(MAIN_COUNT.format(where=w), log)["n"].iloc[0])
         df = _run(MAIN_QUERY.format(where=w), log)
         if len(df) != n:
             raise RuntimeError(f"slice {lo}-{hi}: got {len(df)} rows of {n}")
+        df.to_parquet(f)
         log(f"  slice {lo}-{hi}: {len(df)} rows")
         parts.append(df)
     df = pd.concat(parts, ignore_index=True)
