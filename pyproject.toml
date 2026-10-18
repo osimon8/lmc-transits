@@ -12,7 +12,9 @@ lmc = "lmc_transits.cli:main"
 
 [project.optional-dependencies]
 server = ["fastapi", "uvicorn[standard]", "python-multipart", "galpy", "boto3"]
-gpu = ["cupy-cuda12x"]
+# [ctk] pulls the CUDA compiler (NVRTC) and headers from pip, so machines with only an NVIDIA
+# driver (e.g. a Windows desktop) can compile the search kernel.
+gpu = ["cupy-cuda12x[ctk]"]
 # batman (+ setuptools, which it needs for distutils on Python 3.12) is only
 # used to cross-check the simulator's transit model in tests.
 dev = ["pytest", "batman-package", "setuptools"]

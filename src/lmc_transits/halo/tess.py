@@ -2,6 +2,8 @@
 
 Per sector we keep one light curve, preferring (best first):
   SPOC 2-min (PDCSAP)  >  TESS-SPOC FFI (PDCSAP, 200/600/1800 s)  >  QLP FFI (KSPSAP)
+  >  TGLC FFI (Han & Brandt 2023: Gaia-prior PSF photometry, to T ~ 16; mostly used for stars
+     fainter than QLP's T ~ 13.5)
 20-s "fast" cadence is skipped: it adds volume, not sensitivity, for this search.
 """
 
@@ -18,7 +20,7 @@ MAST_DOWNLOAD = "https://mast.stsci.edu/api/v0.1/Download/file?uri="
 # The same files in the AWS open-data bucket (us-east-1, anonymous). Faster under parallel
 # load than MAST's download service, and free and fast from inside AWS.
 S3_BASE = os.environ.get("LMC_S3_BASE", "https://stpubdata.s3.amazonaws.com/")
-PREFERENCE = {"SPOC": 0, "TESS-SPOC": 1, "QLP": 2}
+PREFERENCE = {"SPOC": 0, "TESS-SPOC": 1, "QLP": 2, "TGLC": 3}
 TIC_COLUMNS = ["ID", "GAIA", "Tmag", "Teff", "logg", "rad", "mass", "contratio", "disposition", "Vmag"]
 
 
@@ -122,6 +124,8 @@ def read_lightcurve(path, provenance):
     with fits.open(path, memmap=False) as h:
         d = h[1].data
         cols = d.columns.names
+        if provenance == "TGLC":
+            return _read_tglc(d, cols)
         t = np.asarray(d["TIME"], dtype=float)
         if provenance == "QLP":
             fcol = "KSPSAP_FLUX" if "KSPSAP_FLUX" in cols else "SAP_FLUX"
@@ -144,3 +148,27 @@ def read_lightcurve(path, provenance):
         rerr = np.full_like(rel, 1.4826 * np.nanmedian(np.abs(np.diff(rel))) / np.sqrt(2))
     ok = np.isfinite(rerr) & (rerr > 0)
     return t[ok], rel[ok], rerr[ok]
+
+
+def _read_tglc(d, cols):
+    """TGLC light curve: calibrated PSF flux where usable, else calibrated aperture flux
+    (already normalised to ~1); good points have TESS_flags == 0 and TGLC_flags == 0. No
+    per-point errors: the point-to-point scatter is used."""
+    t = np.asarray(d["time"], dtype=float)
+    psf = np.asarray(d["cal_psf_flux"], dtype=float) if "cal_psf_flux" in cols else np.full(len(t), np.nan)
+    aper = np.asarray(d["cal_aper_flux"], dtype=float) if "cal_aper_flux" in cols else np.full(len(t), np.nan)
+    f = psf if np.isfinite(psf).mean() > 0.8 else aper
+    q = np.zeros(len(t), bool)
+    for c in ("TESS_flags", "TGLC_flags"):
+        if c in cols:
+            q |= np.asarray(d[c]) != 0
+    good = np.isfinite(t) & np.isfinite(f) & ~q
+    t, f = t[good], f[good]
+    if len(f) < 50:
+        return t[:0], f[:0], f[:0]
+    med = np.nanmedian(f)
+    if not np.isfinite(med) or med <= 0:
+        return t[:0], f[:0], f[:0]
+    rel = f / med
+    err = np.full_like(rel, 1.4826 * np.nanmedian(np.abs(np.diff(rel))) / np.sqrt(2))
+    return t, rel, err

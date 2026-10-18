@@ -146,3 +146,16 @@ def search_kernel_gpu(t, a, b, freqs, binw, mbins, min_in):
                    np.int32(mmax), np.float32(min_in), np.int32(nbmax), power, bs, bm, bn),
                   shared_mem=shared)
     return (cp.asnumpy(power).astype(np.float64) / scale, cp.asnumpy(bs), cp.asnumpy(bm), cp.asnumpy(bn))
+
+
+def self_test():
+    """Compile and run the kernel on a tiny input; raises if the GPU stack is incomplete
+    (e.g. CuPy without the CUDA headers NVRTC needs, as on a Windows PC with only a driver)."""
+    t = np.linspace(0, 10, 500)
+    a = np.zeros(500)
+    b = np.ones(500)
+    freqs = np.linspace(0.2, 1.0, 64)
+    binw = 0.01 * np.ones(64)
+    power, *_ = search_kernel_gpu(t, a, b, freqs, binw, np.array([1, 2], dtype=np.int32), 3)
+    assert np.all(np.isfinite(power))
+    return True

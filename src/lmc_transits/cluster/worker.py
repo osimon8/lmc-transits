@@ -24,6 +24,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -56,9 +57,25 @@ def detect_gpus():
     try:
         out = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
                              capture_output=True, text=True, timeout=10).stdout
-        return [x.strip() for x in out.splitlines() if x.strip()]
+        names = [x.strip() for x in out.splitlines() if x.strip()]
     except (OSError, subprocess.SubprocessError):
         return []
+    if not names:
+        return []
+    # Compile and run the search kernel once, in a separate process, before offering GPU
+    # slots: a GPU that can't compile it (e.g. CuPy without CUDA headers) would otherwise
+    # fail every GPU task it claims.
+    try:
+        r = subprocess.run([sys.executable, "-c", "from lmc_transits.detect.gpu import self_test; self_test()"],
+                           capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"GPU self-test could not run ({e}); using CPU only")
+        return []
+    if r.returncode != 0:
+        err = (r.stderr.strip().splitlines() or ["?"])[-1]
+        log(f"GPU self-test failed, using CPU only: {err[:200]}")
+        return []
+    return names
 
 
 def gpu_stats():
