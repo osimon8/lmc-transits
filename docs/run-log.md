@@ -78,7 +78,9 @@ Of the 104 removed by deep vetting, the first failed test was:
 
 **Shortlist (4, all with warnings, none passing cleanly):**
 - **TIC 241263685:** SNR 71, P = 2.697 d, 2.2%, 1.9 R_J.
-  - ZTF sees the dip on the target, consistent with the pixel test.
+  - ZTF shows +0.94% ± 0.21% on the target (4.5σ) and nothing on neighbours.
+    That's suggestive but below the 5σ threshold, so formally n/a. The pixel test puts
+    the dip on the target.
   - But it is V-shaped and RUWE 6.7 suggests a companion: probably a grazing eclipsing
     binary, possibly in a triple.
 - **TIC 291807310:** SNR 15.5, P = 4.021 d, 0.46%, 0.58 R_J (Saturn-sized) on an accreted
