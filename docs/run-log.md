@@ -10,6 +10,58 @@ numbers remain reproducible.
 
 ---
 
+## 2026-10-18 afternoon: hardening the vetting (steps 1-3), first findings
+
+New tests:
+- **products:** the dip in other reductions, including Gaia-deblended TGLC.
+- **detrending:** the signal under five detrendings.
+- **physics:** a limb-darkened transit fit, with the transit-implied stellar density
+  compared against Gaia FLAME / TIC mass and radius, and the companion's size after the
+  dilution correction.
+- **timing:** per-transit mid-times.
+- **atlas:** the ZTF-style ground check with ATLAS forced photometry, for the south.
+
+The method for each is in [vetting.md](vetting.md).
+
+**Calibration set** (`lmc halo calibrate`, [calibration.md](calibration.md) when done): 643
+TOIs with TFOP answers (299 CP/KP planets, 288 FP, 55 FA, after cross-matching), randomly
+drawn from those with 0.5 < P < 20 d and T < 13.5.
+- They are searched with v2 (`calib-search-v2`), which measures recall.
+- They are vetted at their *catalogued* ephemerides (`calib-vet-v2`), which measures the
+  vetting error rates.
+- ExoFOP's TOI download returned the text "Array" today, so the 2026-10-17 copy is used
+  (kept as `catalogs/toi_raw.csv`).
+- Bug found and fixed: `submit_search` only knew the halo and disc population names and
+  silently skipped the calibration stars. It now submits every population.
+
+**Injection through the vetting** (`lmc halo inject-vet`, `inject-vet-v1`): 300 synthetic
+planets (0.4–1.5 R_J, 1–15 d) on random halo stars, put into the light curves, all QLP
+apertures and the TESScut cubes, then vetted at the injected ephemeris.
+
+**A 4-star trial before the full run found three rules rejecting real shallow planets**
+(0.4–0.7 ppt, light-curve SNR 5–27):
+1. **Pixel test.** In a weak difference image, image systematics and other stars'
+   variability can dim more at our ephemeris than a shallow on-target planet, and the
+   fit blamed faint stars 26–152″ away.
+   - It now asks whether **the target itself dims by ≥ 50% of the depth the light curve
+     implies, at > 3σ** (its PSF amplitude in the difference image against depth × its
+     flux). If so, the pixel test can only warn.
+   - A candidate source must dim significantly (brightenings and noise were lowering χ²
+     too).
+   - The free centroid only counts when its fit has dimming SNR ≥ 6.
+   - Controls: TIC 94043169 (EB 101″ away) still fails, on the right star; the target
+     dims by ~0. TIC 165795980 (EB 4.7″ away) now warns at the pixel level, since 0.2 px
+     can't be resolved; ZTF still fails it.
+2. **Events test.** "Signal relies on transits next to gaps" fired on weak signals just
+   because their clean-transit SNR was below 5. It now also needs dropping those transits
+   to cost > 40% of the SNR.
+3. **Centroid test.** A 4σ centroid shift on a 0.7 ppt transit implied a 14″ ± 5″ offset
+   (< 3σ) but failed. It now needs the offset itself to be > 3σ, and the shift > 4σ.
+
+Because of these changes, `calib-vet-v1` was cancelled at 74/643 and rerun as
+`calib-vet-v2`. The halo candidates will be re-vetted with the final rules once the
+calibration has checked them.
+
 ## 2026-10-18 05:50: halo-search-v2 complete, vetted
 
 **Search v2** (built-in null, gap-aware peaks) on the same 20,961 halo stars, across orion
