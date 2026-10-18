@@ -145,7 +145,8 @@ def measure(df, P, t0_mjd, dur, refine=True, common=None):
 
 def detected(m):
     """A dip at the TESS ephemeris: SNR >= 5 from at least 5 in-transit points."""
-    return np.isfinite(m.get("snr", np.nan)) and m["snr"] >= 5 and m.get("n_in", 0) >= 5
+    snr = m.get("snr")      # None once stored as JSON
+    return snr is not None and np.isfinite(snr) and snr >= 5 and (m.get("n_in") or 0) >= 5
 
 
 def ztf_test(target, neighbours, P, t0_mjd, dur, depth_tess, g_target, comparisons=()):

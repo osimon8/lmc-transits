@@ -127,12 +127,22 @@ def cmd_halo_null(args):
 
 def cmd_halo_vet(args):
     from .halo.jobs import submit_vet
-    submit_vet(_coord(args), args.job, args.vet_job, args.inventory_job)
+    kw = {}
+    if args.disposition:
+        kw["dispositions"] = tuple(args.disposition.split(","))
+    if args.status:
+        kw["statuses"] = tuple(args.status.split(","))
+    submit_vet(_coord(args), args.job, args.vet_job, args.inventory_job, **kw)
 
 
 def cmd_halo_vet_report(args):
     from .halo.jobs import vet_report
     vet_report(_coord(args), args.job, args.vet_job, args.null_job)
+
+
+def cmd_halo_byproducts(args):
+    from .halo.byproducts import byproducts
+    byproducts(args.job)
 
 
 def cmd_halo_ztf(args):
@@ -262,12 +272,17 @@ def main(argv=None):
     x.add_argument("--job", default="halo-search-v1", help="search job")
     x.add_argument("--vet-job", help="default <job>-vet-v2")
     x.add_argument("--inventory-job", default="halo-inventory-v2")
+    x.add_argument("--disposition", help="comma-separated search dispositions to vet (default candidate)")
+    x.add_argument("--status", help="comma-separated known-object statuses to vet (default all)")
     x.set_defaults(fn=cmd_halo_vet)
     x = hs.add_parser("vet-report", help="combine deep vetting + null test into verdicts (dashboard 'Vetting')")
     x.add_argument("--job", default="halo-search-v1", help="search job")
     x.add_argument("--vet-job", help="default <job>-vet-v2")
     x.add_argument("--null-job", help="default <job>-null-invert")
     x.set_defaults(fn=cmd_halo_vet_report)
+    x = hs.add_parser("byproducts", help="the stars behind rejected signals: catalogue check + ZTF validation -> docs/byproducts.md")
+    x.add_argument("--job", default="halo-search-v1", help="search job")
+    x.set_defaults(fn=cmd_halo_byproducts)
     x = hs.add_parser("ztf", help="ground-based check: ZTF light curves of each candidate and its neighbours")
     x.add_argument("--job", default="halo-search-v1", help="search job")
     x.set_defaults(fn=cmd_halo_ztf)

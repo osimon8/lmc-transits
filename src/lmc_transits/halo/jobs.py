@@ -232,7 +232,8 @@ def submit_vet(coord, search_job="halo-search-v1", job_id=None, inventory_job="h
     """
     job_id = job_id or f"{search_job}-vet-v2"
     payloads = vet_payloads(search_job, inventory_job, statuses, dispositions, log=log)
-    res = coord.submit(job_id, "tess_vet", payloads, description=f"deep vetting of {search_job} candidates",
+    what = "candidates" if tuple(dispositions) == ("candidate",) else "/".join(dispositions) + " signals"
+    res = coord.submit(job_id, "tess_vet", payloads, description=f"deep vetting of {search_job} {what}",
                        config={"cutout_size": 15, "max_pixel_sectors": 4}, priority=3, max_attempts=4)
     log(f"{job_id}: {res['submitted']} candidates ({res['added']} new)")
     return res
