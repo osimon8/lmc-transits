@@ -36,10 +36,23 @@ BTJD = 2457000.0
 
 
 def toi_table(refresh=False, log=print):
+    """The full ExoFOP TOI table (all columns). The raw download is kept as catalogs/toi_raw.csv;
+    if ExoFOP returns something that isn't the table (it once answered "Array"), the last good
+    copy is used and the fact logged."""
     p = config.DATA_DIR / "catalogs" / "toi_full.parquet"
+    raw = config.DATA_DIR / "catalogs" / "toi_raw.csv"
     if p.exists() and not refresh:
         return pd.read_parquet(p)
-    df = pd.read_csv(io.StringIO(_fetch(TOI_URL, log)))
+    txt = _fetch(TOI_URL, log)
+    if txt.startswith("TIC ID"):
+        raw.write_text(txt)
+    elif raw.exists():
+        log(f"  ExoFOP returned {txt[:40]!r}, not the TOI table; using the copy from "
+            f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(raw.stat().st_mtime))}")
+        txt = raw.read_text()
+    else:
+        raise RuntimeError(f"ExoFOP returned {txt[:40]!r} instead of the TOI table")
+    df = pd.read_csv(io.StringIO(txt))
     df["TIC ID"] = df["TIC ID"].astype("int64")
     df.to_parquet(p)
     return df
