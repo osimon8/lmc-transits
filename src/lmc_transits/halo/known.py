@@ -361,49 +361,24 @@ def simbad_info(sids, refresh=False, log=print):
 
 
 def gaia_eb_neighbours(stars, radius_arcsec, log=print):
-    """Gaia DR3 eclipsing binaries within the radius of each star (one archive job).
+    """Gaia DR3 eclipsing binaries within the radius of each star.
 
     ``stars``: DataFrame with source_id, ra, dec (Gaia epoch 2016.0, like the EB table).
+    Uses VizieR's copy of gaiadr3.vari_eclipsing_binary (I/358/veb), one multi-cone request
+    per 500 stars. (It used to be a Gaia archive upload cross-match; the archive's async job
+    service, which uploads need, failed for hours on 2026-10-18.)
     """
-    from astropy.table import Table
-    from astroquery.gaia import Gaia
-    # Join back on a small row index: the archive does not keep 64-bit integers in uploaded
-    # tables exact (they come back rounded, like a float64), so source ids can't be the key.
     sids = np.asarray(stars["source_id"], dtype=np.int64)
-    up = Table({"idx": np.arange(len(sids), dtype=np.int32),
-                "ra": np.asarray(stars["ra"], float), "dec": np.asarray(stars["dec"], float)})
-    q = f"""SELECT c.idx, e.source_id AS eb_source_id, g.ra, g.dec, e.frequency, e.global_ranking,
-                   e.derived_primary_ecl_depth, g.phot_g_mean_mag
-            FROM tap_upload.cands AS c
-            JOIN gaiadr3.gaia_source AS g
-              ON 1 = CONTAINS(POINT('ICRS', g.ra, g.dec), CIRCLE('ICRS', c.ra, c.dec, {radius_arcsec / 3600.0}))
-            JOIN gaiadr3.vari_eclipsing_binary AS e ON e.source_id = g.source_id"""
-    log(f"  Gaia DR3 eclipsing binaries around {len(up)} stars…")
-    import tempfile
-    from concurrent.futures import ThreadPoolExecutor
-
-    def run(lo, hi, tmp, depth=0):
-        # The archive answers HTTP 500 when a cross-match job is too heavy; split and retry.
-        path = f"{tmp}/cands{lo}_{hi}.xml"
-        up[lo:hi].write(path, format="votable", overwrite=True)
-        try:
-            job = Gaia.launch_job_async(q, upload_resource=path, upload_table_name="cands", verbose=False)
-            return [job.get_results().to_pandas()]
-        except Exception as e:
-            if hi - lo <= 10 or depth > 4:
-                raise
-            log(f"  Gaia cross-match of {hi - lo} stars failed ({str(e).strip()[:60]}); splitting")
-            mid = (lo + hi) // 2
-            return run(lo, mid, tmp, depth + 1) + run(mid, hi, tmp, depth + 1)
-    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(4) as ex:
-        chunks = [(i, min(i + 250, len(up))) for i in range(0, len(up), 250)]
-        out = [df for part in ex.map(lambda c: run(*c, tmp), chunks) for df in part]
-    df = pd.concat(out, ignore_index=True) if out else pd.DataFrame()
-    df.columns = [c.lower() for c in df.columns]
-    if len(df):
-        df["sid"] = sids[df["idx"].astype(int).values]
-        df["period"] = 1.0 / df["frequency"]
-    return df
+    log(f"  Gaia DR3 eclipsing binaries around {len(sids)} stars (VizieR I/358/veb)…")
+    v = vizier_neighbours(np.asarray(stars["ra"], float), np.asarray(stars["dec"], float), radius_arcsec, "I/358/veb",
+                          {"eb_source_id": "Source", "frequency": "Freq", "global_ranking": "Rank", "ra": "RA_ICRS",
+                           "dec": "DE_ICRS"}, log)
+    if not len(v):
+        return pd.DataFrame(columns=["sid", "eb_source_id", "frequency", "global_ranking", "ra", "dec", "period"])
+    v["sid"] = sids[v["_q"].astype(int).values]
+    v["eb_source_id"] = v["eb_source_id"].astype("int64")
+    v["period"] = 1.0 / v["frequency"].astype(float)
+    return v.drop(columns="_q")
 
 
 def gaia_neighbours(sids, ra, dec, radius_arcsec, refresh=False, log=print):
