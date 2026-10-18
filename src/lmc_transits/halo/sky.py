@@ -20,11 +20,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-POPULATIONS = ["accreted", "unclassified", "in_situ", "disc"]
+POPULATIONS = ["accreted", "unclassified", "in_situ", "disc", "thin_disc", "thick_disc",
+               "calib_planet", "calib_fp", "calib_fa"]
 STATUSES = ["none", "pending", "leased", "done", "failed", "cancelled"]
 DISPOSITIONS = ["", "candidate", "likely_eb", "insufficient_events"]
 KNOWN = ["", "new", "known_planet", "toi", "known_fp", "known_eb", "contaminated", "known_host",
-         "known_variable", "systematic"]
+         "known_variable", "systematic", "known_pc", "known_binary"]
 STAR_COLUMNS = ["source_id", "ra", "dec", "l", "b", "parallax", "pmra", "pmdec", "radial_velocity",
                 "phot_g_mean_mag", "bp_rp", "teff_gspphot", "logg_gspphot", "mh_gspphot", "mh_gspspec",
                 "alphafe_gspspec", "x_kpc", "y_kpc", "z_kpc", "vR", "vphi", "vz", "v_toomre", "lz", "energy",
@@ -32,17 +33,26 @@ STAR_COLUMNS = ["source_id", "ra", "dec", "l", "b", "parallax", "pmra", "pmdec",
 
 
 @functools.lru_cache(maxsize=2)
-def _targets_cached(path: str, mtime: float):
-    t = pd.read_parquet(path)
+def _targets_cached(paths: tuple, mtimes: tuple):
+    t = pd.concat([pd.read_parquet(p, columns=None) for p in paths], ignore_index=True)
+    t = t[[c for c in STAR_COLUMNS if c in t.columns]].copy()
+    t["source_id"] = t["source_id"].astype("int64")
+    t = t.drop_duplicates("source_id")
     t["sid"] = t["source_id"].astype("int64").astype(str)
     return t.set_index("sid", drop=False)
 
 
+TARGET_FILES = ("targets.parquet", "control_targets.parquet", "expanded_targets.parquet", "calib_targets.parquet")
+
+
 def targets(data_dir):
-    p = Path(data_dir) / "halo" / "targets.parquet"
-    if not p.exists():
+    """Every Track A target list on the coordinator (halo, disc controls, expanded halo,
+    TOI calibration), so any search job's stars can be placed."""
+    files = [Path(data_dir) / "halo" / f for f in TARGET_FILES]
+    files = [f for f in files if f.exists()]
+    if not files:
         return None
-    return _targets_cached(str(p), p.stat().st_mtime)
+    return _targets_cached(tuple(str(f) for f in files), tuple(f.stat().st_mtime for f in files))
 
 
 def _code(values, vocab):
@@ -64,7 +74,11 @@ def sky_payload(store, data_dir, job_id):
     tasks = pd.DataFrame(rows, columns=["status", "worker_id", "started", "finished", "sid", "disposition", "snr",
                                         "period", "tic", "known"])
     tasks = tasks.dropna(subset=["sid"]).drop_duplicates("sid", keep="last").set_index("sid")
-    j = t.join(tasks, how="left")
+    # Only the job's own stars (a control or calibration search isn't the halo list).
+    j = t.join(tasks, how="inner") if len(tasks) else t.join(tasks, how="left")
+    for c in ("x_kpc", "y_kpc", "z_kpc", "l", "b", "ra", "dec", "phot_g_mean_mag"):
+        if c not in j:
+            j[c] = np.nan
     workers = sorted(w for w in j["worker_id"].dropna().unique())
     widx = {w: i for i, w in enumerate(workers)}
     t0 = float(np.nanmin(j["started"])) if j["started"].notna().any() else 0.0

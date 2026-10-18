@@ -566,11 +566,11 @@ async function skyPage(job, sid, mode) {
   const legendItems = () => {
     const by = v.opts.colorBy, c = v.counts || {};
     let items;
-    if (by === "population") items = [["accreted", "accreted"], ["unclassified", "unclassified"], ["in_situ", "in situ"]];
+    if (by === "population") items = [...new Set(data.pop.map((k) => data.vocab.population[k]))].map((p) => [p, p.replace("_", " ")]);
     else if (by === "known") items = [["new", "new"], ["known_host", "known host, new period"], ["toi", "TOI"], ["known_planet", "known planet"], ["contaminated", "contaminated"], ["known_eb", "known EB"], ["known_fp", "known FP"], ["known_pc", "candidate elsewhere"], ["known_binary", "known binary"], ["known_variable", "known variable"], ["systematic", "systematic"], ["unchecked", "not checked"]];
     else items = [["leased", `searching now (${int(c.running || 0)})`], ["candidate", `candidate (${int(c.candidate || 0)})`], ["likely_eb", `likely EB (${int(c.likely_eb || 0)})`], ["insufficient_events", `too few transits (${int(c.insufficient_events || 0)})`], ["done", `searched, nothing (${int(c.done || 0)})`], ["pending", `queued (${int(c.pending || 0)})`], ["none", `not searched (${int(c.none || 0)})`]];
     $("#sp-legend").innerHTML = items.map(([k, l]) => `<div><span class="sw" style="background:${Sky.cssColor(k)}"></span>${esc(l)}</div>`).join("")
-      + `<div class="muted" style="margin-top:6px">${int(data.n)} halo stars · ${by === "known" ? "colour applies to candidates" : "hover a star for details, click to select"}</div>`;
+      + `<div class="muted" style="margin-top:6px">${int(data.n)} stars · ${by === "known" ? "colour applies to candidates" : "hover a star for details, click to select"}</div>`;
   };
   legendItems();
 

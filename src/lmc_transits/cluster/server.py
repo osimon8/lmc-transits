@@ -27,7 +27,7 @@ import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -53,6 +53,12 @@ def _no_nan(x):
     if isinstance(x, float) and not math.isfinite(x):
         return None
     return x
+
+
+class SafeJSONResponse(JSONResponse):
+    """Default response class: NaN/inf anywhere in a payload become null instead of a 500."""
+    def render(self, content) -> bytes:
+        return json.dumps(_no_nan(content), ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
 
 
 def payload_summary(kind, payload):
@@ -99,7 +105,7 @@ def create_app(data_dir=None, token=None, start_reaper=True):
     S.token = token if token is not None else load_token()
     if not S.token:
         raise SystemExit(f"no token: run `lmc coordinator init` (writes {CONFIG_DIR / 'token'})")
-    app = FastAPI(title="lmc-transits coordinator", docs_url="/api/docs")
+    app = FastAPI(title="lmc-transits coordinator", docs_url="/api/docs", default_response_class=SafeJSONResponse)
     app.add_middleware(GZipMiddleware, minimum_size=2048)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     _routes(app)

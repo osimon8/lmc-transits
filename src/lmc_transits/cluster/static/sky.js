@@ -40,9 +40,11 @@ const C = {
   leased: [0.30, 0.95, 1.00], failed: [0.85, 0.25, 0.25],
   candidate: [0.25, 1.00, 0.55], likely_eb: [1.00, 0.70, 0.15], insufficient_events: [0.62, 0.45, 0.95],
   accreted: [1.00, 0.58, 0.30], unclassified: [0.62, 0.68, 0.80], in_situ: [0.40, 0.65, 1.00], disc: [0.5, 0.5, 0.5],
+  thin_disc: [0.55, 0.85, 0.55], thick_disc: [0.85, 0.80, 0.40],
+  calib_planet: [0.35, 0.90, 0.60], calib_fp: [0.95, 0.40, 0.40], calib_fa: [0.70, 0.70, 0.70],
   new: [0.25, 1.00, 0.55], known_planet: [1.00, 0.95, 0.55], toi: [0.95, 0.85, 0.35], known_fp: [0.85, 0.35, 0.35],
   known_eb: [1.00, 0.55, 0.15], contaminated: [1.00, 0.35, 0.55], known_host: [0.35, 0.85, 1.00],
-  known_variable: [0.75, 0.55, 1.00], systematic: [0.45, 0.55, 0.50], unchecked: [0.75, 0.80, 0.85],
+  known_variable: [0.75, 0.55, 1.00], systematic: [0.45, 0.55, 0.50], known_pc: [0.30, 0.85, 0.85], known_binary: [0.85, 0.45, 0.65], unchecked: [0.75, 0.80, 0.85],
 };
 export const COLORS = C;
 const css = (c) => `rgb(${c.map((x) => Math.round(x * 255)).join(",")})`;
