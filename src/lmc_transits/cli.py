@@ -230,6 +230,14 @@ def cmd_halo_gaia_epoch(args):
     print(f"{len(res)} checked -> {out}")
 
 
+def cmd_halo_mlvet(args):
+    from .halo import mlvet
+    if args.train:
+        mlvet.train(_coord(args), args.train, args.inject)
+    if args.score:
+        mlvet.score(_coord(args), args.score)
+
+
 def cmd_halo_calibrate(args):
     from .halo import calibrate
     if args.report:
@@ -439,6 +447,11 @@ def main(argv=None):
     x.add_argument("--release", default="Gaia DR3", help='"Gaia DR4" once released (2 Dec 2026)')
     x.add_argument("--verbose", action="store_true")
     x.set_defaults(fn=cmd_halo_gaia_epoch)
+    x = hs.add_parser("mlvet", help="ML second opinion: --train <calib vet job> (cross-validated), --score <vet job>")
+    x.add_argument("--train", help="calibration vetting job to train on, e.g. calib-vet-v4")
+    x.add_argument("--score", help="vetting job whose candidates to score")
+    x.add_argument("--inject", default="inject-vet-v4", help="injection vetting job for the halo transfer check")
+    x.set_defaults(fn=cmd_halo_mlvet)
     x = hs.add_parser("calibrate", help="run search + vetting on TOIs with known answers (re-run after the inventory); --report")
     x.add_argument("--report", action="store_true", help="error rates of the search and of each vetting test")
     x.add_argument("--vet-job", default="calib-vet-v2", help="vetting job (a new id to re-vet under new rules)")

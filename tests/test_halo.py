@@ -178,3 +178,17 @@ def test_gaia_epoch_check():
     assert check(lc(on), P, t0, dur, 0.02)["verdict"] == "pass"
     assert check(lc(f), P, t0, dur, 0.02)["verdict"] == "fail"        # TESS dip not on this star
     assert check(None, P, t0, dur, 0.02)["verdict"] == "n/a"
+
+
+def test_mlvet_features_from_report():
+    from lmc_transits.halo.mlvet import features
+    rep = {"tests": [{"test": "events", "verdict": "pass", "chi2": 20.0, "dof": 10, "n_events": 10, "n_near_gaps": 2,
+                      "n_negative": 0, "snr_events": 15.0, "snr_clean": 12.0, "scatter_frac": 0.1},
+                     {"test": "physics", "verdict": "pass", "rho_ratio": 0.5, "rp_rjup": 1.1, "b": 0.3, "p": 0.1},
+                     {"test": "gaia_rv", "verdict": "pass", "rv_chisq_pvalue": 0.0, "ruwe": 1.0},
+                     {"test": "shape", "verdict": "pass", "t14_days": 0.1, "depth": 0.01}]}
+    f = features(rep, 3.0)
+    assert f["events_chi2_dof"] == 2.0 and abs(f["events_clean_frac"] - 0.8) < 1e-9
+    assert abs(f["log_rho_ratio"] - np.log10(0.5)) < 1e-9 and f["rv_logp"] == 30.0
+    assert abs(f["duty_cycle"] - 0.1 / 3.0) < 1e-12
+    assert np.isnan(f["centroid_sigma"]) and "log_period" not in f       # missing test -> NaN; no catalogue prior

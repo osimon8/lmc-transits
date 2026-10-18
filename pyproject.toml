@@ -11,7 +11,7 @@ dependencies = ["numpy", "scipy", "astropy", "pandas", "pyarrow", "matplotlib", 
 lmc = "lmc_transits.cli:main"
 
 [project.optional-dependencies]
-server = ["fastapi", "uvicorn[standard]", "python-multipart", "galpy", "boto3"]
+server = ["fastapi", "uvicorn[standard]", "python-multipart", "galpy", "boto3", "scikit-learn"]
 # [ctk] pulls the CUDA compiler (NVRTC) and headers from pip, so machines with only an NVIDIA
 # driver (e.g. a Windows desktop) can compile the search kernel.
 gpu = ["cupy-cuda12x[ctk]"]
