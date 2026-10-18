@@ -17,6 +17,7 @@ HANDLERS = {
     "sim_search": "lmc_transits.cluster.builtin:sim_search",
     "tess_inventory": "lmc_transits.halo.handlers:tess_inventory",
     "tess_search": "lmc_transits.halo.handlers:tess_search",
+    "tess_vet": "lmc_transits.halo.vet:tess_vet",
 }
 
 

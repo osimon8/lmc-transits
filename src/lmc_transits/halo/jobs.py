@@ -161,3 +161,66 @@ def known_check(coord, job_id="halo-search-v1", refresh=False, log=print, **cfg)
     summary = flat.groupby(["disposition", "status"]).size().unstack(fill_value=0)
     log(summary.to_string())
     return flat
+
+
+VET_STATUSES = ("new", "known_host", "known_pc", "known_binary", "known_variable", "toi", "known_planet", "known_fp",
+                "contaminated", "systematic", "known_eb")
+
+
+def submit_vet(coord, search_job="halo-search-v1", job_id=None, inventory_job="halo-inventory-v2", statuses=VET_STATUSES,
+               dispositions=("candidate",), log=print):
+    """Deep vetting (halo/vet.py) of a search job's candidates, one task per candidate.
+
+    Needs the known-object check to have run (it selects by status and reuses its Gaia
+    cache). Every status is vetted by default: the already-explained ones (TOIs, known false
+    positives, contaminated) are the controls that show whether each test works.
+    """
+    from . import known
+    from .search import BTJD_TO_MJD
+    job_id = job_id or f"{search_job}-vet-v1"
+    kn = pd.read_parquet(config.DATA_DIR / "jobs" / search_job / "known.parquet")
+    kn = kn[kn["status"].isin(statuses) & kn["disposition"].isin(dispositions)]
+    full = job_results(search_job, columns=["object_id", "period", "t0", "duration", "depth", "snr", "disposition"])
+    full = full.rename(columns={"disposition": "disp_full"}).drop_duplicates("object_id")
+    c = kn[["object_id", "source_id", "status"]].merge(full, on="object_id", how="left")
+    m = search_targets(inventory_job).drop_duplicates("tic").set_index("tic")
+    targets = build_targets(log=log).set_index("source_id")
+    sids = c["source_id"].astype("int64").values
+    ra = targets.loc[sids, "ra"].values
+    dec = targets.loc[sids, "dec"].values
+    nb = known.gaia_neighbours(sids, ra, dec, 126.0, log=log)
+    info = known.gaia_star_info(sids, log=log)
+    src = info[info["item"] == "source"].drop_duplicates("sid").set_index("sid")
+    payloads = []
+    for r in c.to_dict("records"):
+        tic, sid = int(r["object_id"]), int(r["source_id"])
+        inv = m.loc[tic]
+        star = {"tic": tic, "source_id": str(sid), "sectors": json.loads(inv["sectors"])}
+        for k in ("rad", "mass", "contratio", "Tmag"):
+            v = inv.get(k)
+            if v is not None and pd.notna(v):
+                star[k] = float(v)
+        t = targets.loc[sid]
+        gaia = {"ra": float(t["ra"]), "dec": float(t["dec"]), "pmra": float(t["pmra"]), "pmdec": float(t["pmdec"]),
+                "g": float(t["phot_g_mean_mag"])}
+        if sid in src.index:
+            for k, v in src.loc[sid].items():
+                if k in ("item",) or v is None:
+                    continue
+                v = v.item() if isinstance(v, np.generic) else v
+                if isinstance(v, float) and not np.isfinite(v):
+                    continue
+                gaia[k] = v
+        near = nb[nb["sid"].astype("int64") == sid]
+        neighbours = [{"source_id": str(int(n["source_id"])), "ra": float(n["ra"]), "dec": float(n["dec"]),
+                       "pmra": None if pd.isna(n["pmra"]) else float(n["pmra"]),
+                       "pmdec": None if pd.isna(n["pmdec"]) else float(n["pmdec"]),
+                       "g": None if pd.isna(n["g"]) else float(n["g"]), "sep": float(n["sep"])}
+                      for n in near.sort_values("sep").to_dict("records")]
+        cand = {"period": float(r["period"]), "t0_btjd": float(r["t0"]) - BTJD_TO_MJD, "duration": float(r["duration"]),
+                "depth": float(r["depth"]), "snr": float(r["snr"]), "known_status": r["status"]}
+        payloads.append({"star": star, "cand": cand, "gaia": gaia, "neighbours": neighbours})
+    res = coord.submit(job_id, "tess_vet", payloads, description=f"deep vetting of {search_job} candidates",
+                       config={"cutout_size": 11, "max_pixel_sectors": 4}, priority=3, max_attempts=4)
+    log(f"{job_id}: {res['submitted']} candidates ({res['added']} new)")
+    return res

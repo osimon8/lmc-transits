@@ -1,0 +1,795 @@
+"""Deep vetting of one candidate: the checks a TESS follow-up team runs before believing a
+transit signal, done with public data only.
+
+Each test returns a verdict (pass / warn / fail / n/a), the numbers behind it and a one-line
+reason. The search's own vetting (odd/even, secondary eclipse, ellipsoidal, duration, size)
+already ran; these tests look at what the search could not:
+
+events       every individual transit: depth, SNR, coverage, distance to data gaps.
+             Are the transits mutually consistent (chi-square)? Does the signal survive
+             without the events next to gaps and momentum dumps?
+halves       depth in the first and second half of the events (a real transit doesn't
+             change; a drifting systematic does)
+shape        trapezoid fit: V-shaped (grazing eclipse) or flat-bottomed (planet)
+aperture     QLP light curves come in three apertures. A contaminating neighbour's dip
+             gets deeper in a larger aperture; the target's stays the same.
+centroid     SPOC light curves: flux-weighted centroid shift in transit, and the source
+             offset it implies
+pixels       TESScut difference images (out-of-transit minus in-transit), fitted with a PSF
+             at the target and at every Gaia neighbour: which star actually dims?
+neighbours   Gaia neighbours bright enough to produce the observed depth if they were
+             eclipsing binaries (and how deep their eclipses would have to be)
+gaia_rv      Gaia DR3 binarity: RUWE (unresolved companion), RV variability, and an
+             approximate upper limit on a companion's mass from the RV scatter
+
+The null-test comparison (how often noise alone produces such a signal) needs the whole
+null job and is added afterwards by ``halo.jobs.vet_report``.
+"""
+
+from __future__ import annotations
+
+import io
+from dataclasses import dataclass
+
+import numpy as np
+from scipy import optimize, stats
+
+from .search import after_gaps, bin_lightcurve, detrend
+
+PIXEL_ARCSEC = 21.0
+G_SI = 6.674e-11
+MSUN_KG = 1.989e30
+MJUP_KG = 1.898e27
+
+
+@dataclass
+class VetTaskConfig:
+    cutout_size: int = 11            # TESScut cutout, pixels
+    max_pixel_sectors: int = 4       # difference images for at most this many sectors
+    neighbour_radius_arcsec: float = 126.0   # 6 pixels
+    max_eclipse_depth: float = 0.5   # deepest plausible eclipse for a contaminating EB
+    window_days: float = 0.75
+    bin_minutes: float = 10.0
+
+
+def _verdict(name, verdict, reason, **numbers):
+    clean = {}
+    for k, v in numbers.items():
+        if isinstance(v, (np.floating, float)):
+            clean[k] = None if not np.isfinite(v) else float(v)
+        elif isinstance(v, np.integer):
+            clean[k] = int(v)
+        elif isinstance(v, np.bool_):
+            clean[k] = bool(v)
+        else:
+            clean[k] = v
+    return {"test": name, "verdict": verdict, "reason": reason, **clean}
+
+
+def epochs_in(t, period, t0):
+    return np.round((t - t0) / period).astype(np.int64)
+
+
+# ---------------------------------------------------------------- light-curve tests
+
+def prepare(sectors, cfg: VetTaskConfig):
+    """Detrended, binned light curve like the search's, plus per-sector gap edges from the
+    unbinned data (momentum dumps show up as short gaps once flagged cadences are dropped)."""
+    ts, ys, es, sec_of, edges = [], [], [], [], []
+    for sector, t, f, e, exptime in sectors:
+        if len(t) < 100:
+            continue
+        o = np.argsort(t)
+        t, f, e = t[o], f[o], e[o]
+        keep = ~after_gaps(t, 0.25)
+        t, f, e = t[keep], f[keep], e[keep]
+        if len(t) < 100:
+            continue
+        cad = np.median(np.diff(t))
+        gap = np.flatnonzero(np.diff(t) > max(3 * cad, 20 / 1440))
+        edges.append(np.r_[t[0], t[gap], t[gap + 1], t[-1]])
+        ok, flat = detrend(t, f, cfg.window_days)
+        t, f, e = t[ok], flat[ok], e[ok]
+        if exptime < cfg.bin_minutes * 60 * 0.75:
+            t, f, e = bin_lightcurve(t, f, e, cfg.bin_minutes)
+        y = f - 1.0
+        # Honest errors: scale to the robust scatter (red noise and underestimated errors).
+        scale = 1.4826 * np.median(np.abs(y - np.median(y))) / max(np.median(e), 1e-12)
+        e = e * max(scale, 1.0)
+        ts.append(t)
+        ys.append(y)
+        es.append(e)
+        sec_of.append(np.full(len(t), sector))
+    if not ts:
+        return None
+    t = np.concatenate(ts)
+    o = np.argsort(t)
+    return {"t": t[o], "y": np.concatenate(ys)[o], "e": np.concatenate(es)[o],
+            "sector": np.concatenate(sec_of)[o], "edges": np.sort(np.concatenate(edges))}
+
+
+def _local_depth(t, y, e, tc, dur):
+    """Depth of one event: weighted mean of a local baseline (0.75-2 durations from the
+    centre) minus the in-transit mean."""
+    dt = np.abs(t - tc)
+    inn = dt < 0.4 * dur
+    out = (dt > 0.75 * dur) & (dt < 0.75 * dur + max(dur, 0.1))
+    if inn.sum() < 2 or out.sum() < 3:
+        return np.nan, np.nan, int(inn.sum())
+    w = 1 / e**2
+    mi, mo = np.sum(w[inn] * y[inn]) / w[inn].sum(), np.sum(w[out] * y[out]) / w[out].sum()
+    err = np.sqrt(1 / w[inn].sum() + 1 / w[out].sum())
+    return mo - mi, err, int(inn.sum())
+
+
+def event_table(lc, period, t0, dur):
+    t, y, e = lc["t"], lc["y"], lc["e"]
+    ep = epochs_in(t, period, t0)
+    rows = []
+    for n in np.unique(ep[np.abs(t - (t0 + ep * period)) < dur]):
+        tc = t0 + n * period
+        d, err, nin = _local_depth(t, y, e, tc, dur)
+        if not np.isfinite(d):
+            continue
+        expected = max(1, int(round(0.8 * dur / np.median(np.diff(t[np.abs(t - tc) < 2]))))) if (np.abs(t - tc) < 2).sum() > 3 else 1
+        gap_dist = float(np.min(np.abs(lc["edges"] - tc)))
+        rows.append({"epoch": int(n), "t": float(tc), "sector": int(lc["sector"][np.argmin(np.abs(t - tc))]),
+                     "depth": float(d), "err": float(err), "snr": float(d / err), "n_in": nin,
+                     "coverage": float(min(1.0, nin / expected)), "gap_dist_d": gap_dist})
+    return rows
+
+
+def test_events(events, depth, dur):
+    if len(events) < 2:
+        return _verdict("events", "n/a", "fewer than 2 transits with data"), np.nan
+    d = np.array([r["depth"] for r in events])
+    s = np.array([r["err"] for r in events])
+    w = 1 / s**2
+    mean = np.sum(w * d) / w.sum()
+    chi2 = float(np.sum(((d - mean) / s) ** 2))
+    dof = len(d) - 1
+    p = float(stats.chi2.sf(chi2, dof))
+    # Scatter of the event depths beyond what their errors explain, as a fraction of the depth.
+    excess = np.sum(w * (d - mean) ** 2) / w.sum() - len(d) / w.sum()
+    frac_rms = float(np.sqrt(max(excess, 0)) / abs(mean)) if mean else np.inf
+    near = np.array([r["gap_dist_d"] < max(dur, 0.1) or r["coverage"] < 0.5 for r in events])
+    clean = ~near
+    snr_all = float(mean * np.sqrt(w.sum()))
+    snr_clean = float(np.sum(w[clean] * d[clean]) / np.sqrt(w[clean].sum())) if clean.any() else 0.0
+    n_neg = int(np.sum(d < 0))
+    nums = dict(n_events=len(d), chi2=chi2, dof=dof, p=p, scatter_frac=frac_rms, n_near_gaps=int(near.sum()),
+                snr_events=snr_all, snr_clean=snr_clean, n_negative=n_neg)
+    if clean.sum() < 2 or snr_clean < 5:
+        return _verdict("events", "fail", f"signal relies on transits next to data gaps: SNR {snr_clean:.1f} "
+                        f"from the {int(clean.sum())} clean transits", **nums), mean
+    if p < 1e-3 and frac_rms > 0.5:
+        return _verdict("events", "fail", f"transits inconsistent (chi2 {chi2:.0f} for {dof} dof; depth scatter "
+                        f"{100 * frac_rms:.0f}%)", **nums), mean
+    if p < 1e-3 or near.sum() > len(d) / 2 or n_neg > len(d) / 3:
+        return _verdict("events", "warn", f"chi2 {chi2:.0f}/{dof}, {int(near.sum())} of {len(d)} next to gaps, "
+                        f"{n_neg} with negative depth", **nums), mean
+    return _verdict("events", "pass", f"{len(d)} consistent transits (p={p:.2f}); clean-transit SNR {snr_clean:.1f}",
+                    **nums), mean
+
+
+def test_halves(events):
+    if len(events) < 4:
+        return _verdict("halves", "n/a", "fewer than 4 transits")
+    d = np.array([r["depth"] for r in events])
+    s = np.array([r["err"] for r in events])
+    h = len(d) // 2
+    parts = []
+    for sel in (slice(0, h), slice(h, None)):
+        w = 1 / s[sel] ** 2
+        parts.append((np.sum(w * d[sel]) / w.sum(), 1 / np.sqrt(w.sum())))
+    (d1, e1), (d2, e2) = parts
+    z = abs(d1 - d2) / np.hypot(e1, e2)
+    nums = dict(depth_first=d1, err_first=e1, depth_second=d2, err_second=e2, sigma=z)
+    if z > 4 and abs(d1 - d2) > 0.3 * max(abs(d1), abs(d2)):
+        return _verdict("halves", "fail", f"depth changes between halves ({d1 * 1e6:.0f} vs {d2 * 1e6:.0f} ppm, {z:.1f} sigma)", **nums)
+    if z > 3:
+        return _verdict("halves", "warn", f"depth differs between halves at {z:.1f} sigma", **nums)
+    if min(d1 / e1, d2 / e2) < 3:
+        return _verdict("halves", "warn", f"one half alone is weak (SNR {d1 / e1:.1f} / {d2 / e2:.1f})", **nums)
+    return _verdict("halves", "pass", f"both halves detected (SNR {d1 / e1:.1f} / {d2 / e2:.1f}), consistent", **nums)
+
+
+def trapezoid(x, depth, t14, frac):
+    """Symmetric trapezoid of total duration t14 with ingress = frac * t14 (frac 0.5 = V)."""
+    ax = np.abs(x)
+    tin = max(frac * t14, 1e-6)
+    flat = t14 / 2 - tin
+    m = np.where(ax <= flat, 1.0, np.clip((t14 / 2 - ax) / tin, 0, 1))
+    return -depth * m
+
+
+def test_shape(lc, period, t0, dur):
+    x = (lc["t"] - t0 + 0.5 * period) % period - 0.5 * period
+    z = np.abs(x) < 2.5 * dur
+    x, y, w = x[z], lc["y"][z], 1 / lc["e"][z] ** 2
+    if len(x) < 30:
+        return _verdict("shape", "n/a", "too few points near transit")
+    grid_t = dur * np.linspace(0.7, 1.6, 19)
+    best = min((_shape_chi2(x, y, w, f, t), f, t) for f in np.linspace(0.02, 0.5, 13) for t in grid_t)
+    best = (*best, _shape_fit(x, y, w, best[1], best[2]))
+    # Best flat-bottomed (frac <= 0.25) and best V (frac = 0.5).
+    chi_u = min(_shape_chi2(x, y, w, f, t) for f in np.linspace(0.02, 0.25, 6) for t in grid_t)
+    chi_v = min(_shape_chi2(x, y, w, 0.5, t) for t in grid_t)
+    dchi = chi_v - chi_u        # > 0: U-shape preferred
+    nums = dict(ingress_frac=best[1], t14_days=best[2], depth=float(best[3][1]), dchi2_v_minus_u=dchi)
+    if best[1] >= 0.4 and dchi < -9:
+        return _verdict("shape", "warn", f"V-shaped (ingress {100 * best[1]:.0f}% of duration; V preferred by "
+                        f"dchi2 {-dchi:.0f}): grazing eclipse or grazing planet", **nums)
+    if dchi > 9:
+        return _verdict("shape", "pass", f"flat-bottomed (U preferred by dchi2 {dchi:.0f})", **nums)
+    return _verdict("shape", "pass" if best[1] < 0.4 else "warn",
+                    f"shape not well constrained (ingress {100 * best[1]:.0f}% of duration, dchi2 V-U {-dchi:.1f})", **nums)
+
+
+def _shape_fit(x, y, w, frac, t14):
+    """Depth of the best linear fit y = c + depth * trapezoid."""
+    m = trapezoid(x, 1.0, t14, frac)
+    A = np.c_[np.ones_like(m), m]
+    return np.linalg.pinv(A.T @ (A * w[:, None])) @ (A.T @ (w * y))
+
+
+def _shape_chi2(x, y, w, frac, t14):
+    m = trapezoid(x, 1.0, t14, frac)
+    A = np.c_[np.ones_like(m), m]
+    return float(np.sum(w * (y - A @ _shape_fit(x, y, w, frac, t14)) ** 2))
+
+
+# ---------------------------------------------------------------- aperture and centroid
+
+def read_extra(path, provenance):
+    """Extra columns of one sector file: QLP aperture fluxes or SPOC centroids."""
+    from astropy.io import fits
+    with fits.open(path, memmap=False) as h:
+        d = h[1].data
+        cols = d.columns.names
+        t = np.asarray(d["TIME"], float)
+        q = np.asarray(d["QUALITY"]) if "QUALITY" in cols else np.zeros(len(t), int)
+        good = np.isfinite(t) & (q == 0)
+        out = {"t": t}
+        if provenance == "QLP":
+            for k, c in (("sml", "KSPSAP_FLUX_SML"), ("mid", "KSPSAP_FLUX"), ("lag", "KSPSAP_FLUX_LAG")):
+                if c in cols:
+                    out[k] = np.asarray(d[c], float)
+        else:
+            for k in ("MOM_CENTR1", "MOM_CENTR2", "PDCSAP_FLUX"):
+                if k in cols:
+                    out[k] = np.asarray(d[k], float)
+    for k in list(out):
+        out[k] = out[k][good]
+    return out
+
+
+def _depth_fixed(t, f, period, t0, dur, window):
+    """Detrend one flux series and measure the depth at the fixed ephemeris (all events)."""
+    ok = np.isfinite(t) & np.isfinite(f)
+    t, f = t[ok], f[ok]
+    if len(t) < 100:
+        return np.nan, np.nan
+    f = f / np.nanmedian(f)
+    keep = ~after_gaps(t, 0.25)
+    t, f = t[keep], f[keep]
+    okd, flat = detrend(t, f, window)
+    t, y = t[okd], flat[okd] - 1
+    x = (t - t0 + 0.5 * period) % period - 0.5 * period
+    inn = np.abs(x) < 0.4 * dur
+    out = (np.abs(x) > 0.75 * dur) & (np.abs(x) < 3 * dur)
+    if inn.sum() < 3 or out.sum() < 10:
+        return np.nan, np.nan
+    sig = 1.4826 * np.median(np.abs(np.diff(y))) / np.sqrt(2)
+    return float(np.mean(y[out]) - np.mean(y[inn])), float(sig * np.sqrt(1 / inn.sum() + 1 / out.sum()))
+
+
+def test_aperture(extras, period, t0, dur, window):
+    """QLP small / default / large apertures: depths at the fixed ephemeris, combined over sectors."""
+    acc = {k: [] for k in ("sml", "mid", "lag")}
+    for ex in extras:
+        if "sml" not in ex or "lag" not in ex:
+            continue
+        for k in acc:
+            if k in ex:
+                d, e = _depth_fixed(ex["t"], ex[k], period, t0, dur, window)
+                if np.isfinite(d) and np.isfinite(e) and e > 0:
+                    acc[k].append((d, e))
+    if not acc["sml"] or not acc["lag"]:
+        return _verdict("aperture", "n/a", "no QLP multi-aperture light curves")
+    comb = {}
+    for k, v in acc.items():
+        if v:
+            d, e = np.array(v).T
+            w = 1 / e**2
+            comb[k] = (float(np.sum(w * d) / w.sum()), float(1 / np.sqrt(w.sum())))
+    (ds, es), (dl, el) = comb["sml"], comb["lag"]
+    # The apertures share most pixels, so their errors are correlated; treating them as
+    # independent makes this test conservative (harder to fail).
+    z = (dl - ds) / np.hypot(es, el)
+    ratio = dl / ds if ds > 0 else np.inf
+    nums = dict(depth_small=ds, err_small=es, depth_default=comb.get("mid", (np.nan,))[0], depth_large=dl, err_large=el,
+                ratio_large_small=ratio, sigma=z, n_sectors=len(acc["sml"]))
+    if z > 3 and ratio > 1.3:
+        return _verdict("aperture", "fail", f"deeper in the large aperture ({ratio:.2f}x, {z:.1f} sigma): light from a neighbour", **nums)
+    if z > 2 and ratio > 1.15:
+        return _verdict("aperture", "warn", f"somewhat deeper in the large aperture ({ratio:.2f}x, {z:.1f} sigma)", **nums)
+    if ds / es < 3:
+        return _verdict("aperture", "n/a", "signal too weak in the small aperture to compare", **nums)
+    return _verdict("aperture", "pass", f"same depth in small and large apertures (ratio {ratio:.2f}, {z:+.1f} sigma)", **nums)
+
+
+def test_centroid(extras, period, t0, dur, depth):
+    """SPOC flux-weighted centroids: in-transit shift, and the source offset it implies
+    (offset ~ shift / depth for a target that dominates the aperture)."""
+    shifts = []
+    for ex in extras:
+        if "MOM_CENTR1" not in ex:
+            continue
+        t = ex["t"]
+        x = (t - t0 + 0.5 * period) % period - 0.5 * period
+        inn = np.abs(x) < 0.4 * dur
+        out = (np.abs(x) > 0.75 * dur) & (np.abs(x) < 3 * dur)
+        if inn.sum() < 3 or out.sum() < 10:
+            continue
+        sh = []
+        for c in ("MOM_CENTR1", "MOM_CENTR2"):
+            v = ex[c]
+            ok = np.isfinite(v)
+            # Remove slow drifts with a running median before comparing.
+            from scipy.ndimage import median_filter
+            vv = v[ok] - median_filter(v[ok], size=min(len(v[ok]) // 2 * 2 - 1, 361), mode="nearest")
+            i, o = inn[ok], out[ok]
+            sig = 1.4826 * np.median(np.abs(np.diff(vv))) / np.sqrt(2)
+            sh.append((np.mean(vv[i]) - np.mean(vv[o]), sig * np.sqrt(1 / i.sum() + 1 / o.sum())))
+        shifts.append(sh)
+    if not shifts:
+        return _verdict("centroid", "n/a", "no SPOC centroids")
+    s = np.array(shifts)            # (n_sectors, 2 axes, (value, err))
+    w = 1 / s[:, :, 1] ** 2
+    m = np.sum(w * s[:, :, 0], 0) / w.sum(0)
+    e = 1 / np.sqrt(w.sum(0))
+    shift_px = float(np.hypot(*m))
+    sig = float(np.sqrt(np.sum((m / e) ** 2)))
+    offset = shift_px / max(depth, 1e-6) * PIXEL_ARCSEC
+    offset_err = float(np.hypot(*e)) / max(depth, 1e-6) * PIXEL_ARCSEC
+    nums = dict(shift_px=shift_px, shift_sigma=sig, offset_arcsec=offset, offset_err_arcsec=offset_err, n_sectors=len(s))
+    if sig > 3 and offset > 10:
+        return _verdict("centroid", "fail", f"centroid moves in transit ({sig:.1f} sigma): source ~{offset:.0f}\" "
+                        f"+- {offset_err:.0f}\" from the target", **nums)
+    if offset_err > 30:
+        return _verdict("centroid", "n/a", f"centroids too noisy to locate the source (+-{offset_err:.0f}\")", **nums)
+    return _verdict("centroid", "pass", f"no significant centroid shift ({sig:.1f} sigma); source within "
+                    f"~{max(offset, 0) + 2 * offset_err:.0f}\" of the target", **nums)
+
+
+# ---------------------------------------------------------------- difference images
+
+def _psf(nx, ny, x0, y0, sigma):
+    yy, xx = np.mgrid[0:ny, 0:nx]
+    g = np.exp(-((xx - x0) ** 2 + (yy - y0) ** 2) / (2 * sigma**2))
+    return g / g.sum() if g.sum() > 0 else g
+
+
+def epoch_year(btjd):
+    return 2000.0 + (btjd + 2457000.0 - 2451545.0) / 365.25
+
+
+def star_pixels(wcs, stars, year):
+    """Pixel positions of Gaia stars (epoch 2016.0) moved to ``year`` along their proper motion."""
+    dt = year - 2016.0
+    dec = stars["dec"] + np.nan_to_num(stars["pmdec"]) * dt / 3.6e6
+    ra = stars["ra"] + np.nan_to_num(stars["pmra"]) * dt / 3.6e6 / np.cos(np.radians(stars["dec"]))
+    x, y = wcs.world_to_pixel_values(ra, dec)
+    return np.asarray(x), np.asarray(y)
+
+
+def difference_image(cube_t, cube, quality, period, t0, dur):
+    """Mean over transits of (local out-of-transit mean - in-transit mean), per pixel, with
+    per-pixel errors from the frame-to-frame scatter. Returns (diff, err, direct, n_events)."""
+    good = (quality == 0) & np.isfinite(cube_t) & np.all(np.isfinite(cube), axis=(1, 2))
+    t, c = cube_t[good], cube[good]
+    if len(t) < 50:
+        return None
+    direct = np.median(c, axis=0)
+    cad = np.median(np.diff(t))
+    sig = 1.4826 * np.median(np.abs(np.diff(c, axis=0)), axis=0) / np.sqrt(2)
+    diffs, vars_ = [], []
+    for n in np.unique(epochs_in(t, period, t0)):
+        tc = t0 + n * period
+        dt = np.abs(t - tc)
+        inn = dt < 0.4 * dur
+        out = (dt > 0.75 * dur) & (dt < 0.75 * dur + max(dur, 3 * cad))
+        if inn.sum() < 1 or out.sum() < 2:
+            continue
+        diffs.append(c[out].mean(0) - c[inn].mean(0))
+        vars_.append(sig**2 * (1 / inn.sum() + 1 / out.sum()))
+    if not diffs:
+        return None
+    n = len(diffs)
+    return np.mean(diffs, 0), np.sqrt(np.sum(vars_, 0)) / n, direct, n
+
+
+def fit_direct(direct, xs, ys, fluxes):
+    """Fit the direct image with Gaussian PSFs at the catalogue positions of the brightest
+    stars, with a shared shift (corrects the cutout WCS) and width. Returns (dx, dy, sigma)."""
+    ny, nx = direct.shape
+    keep = np.argsort(-fluxes)[:6]
+    keep = keep[(xs[keep] > -1) & (xs[keep] < nx) & (ys[keep] > -1) & (ys[keep] < ny)]
+    if not len(keep):
+        return 0.0, 0.0, 0.9
+
+    def resid(p):
+        dx, dy, s = p
+        cols = [_psf(nx, ny, xs[k] + dx, ys[k] + dy, s).ravel() for k in keep] + [np.ones(nx * ny)]
+        A = np.array(cols).T
+        a, *_ = np.linalg.lstsq(A, direct.ravel(), rcond=None)
+        return direct.ravel() - A @ a
+    r = optimize.least_squares(resid, [0.0, 0.0, 0.9], bounds=([-1.5, -1.5, 0.5], [1.5, 1.5, 2.0]))
+    return float(r.x[0]), float(r.x[1]), float(r.x[2])
+
+
+def locate_source(diff, err, xs, ys, sigma):
+    """Fit the difference image with one PSF (plus a constant) at each candidate position.
+    Returns chi2 and amplitude (+-err) per candidate, and a free-position centroid."""
+    ny, nx = diff.shape
+    w = 1 / np.maximum(err, np.nanmedian(err) * 0.1) ** 2
+    d, w = diff.ravel(), w.ravel()
+    out = []
+    for x0, y0 in zip(xs, ys):
+        A = np.c_[_psf(nx, ny, x0, y0, sigma).ravel(), np.ones(nx * ny)]
+        cov = np.linalg.pinv(A.T @ (A * w[:, None]))
+        a = cov @ (A.T @ (w * d))
+        out.append((float(np.sum(w * (d - A @ a) ** 2)), float(a[0]), float(np.sqrt(cov[0, 0]))))
+
+    def resid(p):
+        A = np.c_[_psf(nx, ny, p[0], p[1], sigma).ravel(), np.ones(nx * ny)]
+        a = np.linalg.lstsq(A * np.sqrt(w)[:, None], d * np.sqrt(w), rcond=None)[0]
+        return (d - A @ a) * np.sqrt(w)
+    j = int(np.argmin([o[0] for o in out]))
+    try:
+        r = optimize.least_squares(resid, [xs[j], ys[j]], bounds=([-1, -1], [nx, ny]))
+        J = r.jac
+        cov = np.linalg.pinv(J.T @ J) * max(2 * r.cost / max(len(d) - 4, 1), 1.0)
+        free = (float(r.x[0]), float(r.x[1]), float(np.sqrt(abs(cov[0, 0]))), float(np.sqrt(abs(cov[1, 1]))))
+    except Exception:
+        free = (np.nan, np.nan, np.nan, np.nan)
+    return out, free
+
+
+def pixel_test(tic, ra, dec, gaia_target, neighbours, sector_list, period, t0, dur, depth, cfg: VetTaskConfig, cache_dir, log=print):
+    """TESScut difference images for the sectors with the most transits. Returns (verdict,
+    figure data per sector)."""
+    import astropy.units as u
+    from astropy.coordinates import SkyCoord
+    from astropy.io import fits
+    from astropy.wcs import WCS
+
+    stars = [{"source_id": gaia_target["source_id"], "ra": ra, "dec": dec, "pmra": gaia_target.get("pmra"),
+              "pmdec": gaia_target.get("pmdec"), "g": gaia_target.get("g"), "target": True}]
+    stars += [{**n, "target": False} for n in neighbours]
+    st = {k: np.array([s.get(k) if s.get(k) is not None else np.nan for s in stars], float) for k in ("ra", "dec", "pmra", "pmdec", "g")}
+    g_t = st["g"][0] if np.isfinite(st["g"][0]) else 12.0
+    rel_flux = 10 ** (-0.4 * (np.nan_to_num(st["g"], nan=25.0) - g_t))
+    panels, per_sector = [], []
+    coord = SkyCoord(ra * u.deg, dec * u.deg)
+    for sector in sector_list[:cfg.max_pixel_sectors]:
+        path = cache_dir / "tesscut" / f"tic{tic}_s{sector:03d}_{cfg.cutout_size}.fits"
+        if not path.exists():
+            from astroquery.mast import Tesscut
+            path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                hl = Tesscut.get_cutouts(coordinates=coord, size=cfg.cutout_size, sector=sector)
+            except Exception as e:
+                log(f"TESScut sector {sector}: {e}")
+                continue
+            if not hl:
+                continue
+            hl[0].writeto(path, overwrite=True)
+        with fits.open(path, memmap=False) as h:
+            d = h[1].data
+            cube_t = np.asarray(d["TIME"], float)
+            cube = np.asarray(d["FLUX"], float)
+            q = np.asarray(d["QUALITY"])
+            wcs = WCS(h[2].header)
+        res = difference_image(cube_t, cube, q, period, t0, dur)
+        if res is None:
+            continue
+        diff, err, direct, n_ev = res
+        year = epoch_year(np.nanmedian(cube_t))
+        xs, ys = star_pixels(wcs, st, year)
+        ny, nx = diff.shape
+        inside = (xs > -0.5) & (xs < nx - 0.5) & (ys > -0.5) & (ys < ny - 0.5)
+        dx, dy, sigma = fit_direct(direct, xs[inside], ys[inside], rel_flux[inside])
+        cand = np.flatnonzero(inside | (np.arange(len(xs)) == 0))
+        fits_, free = locate_source(diff, err, xs[cand] + dx, ys[cand] + dy, sigma)
+        chi = np.array([f[0] for f in fits_])
+        amp = np.array([f[1] for f in fits_])
+        aerr = np.array([f[2] for f in fits_])
+        # A source is only possible if its implied eclipse depth is physical.
+        f_t = None
+        try:
+            A = np.c_[_psf(nx, ny, xs[0] + dx, ys[0] + dy, sigma).ravel(), np.ones(nx * ny)]
+            f_t = float(np.linalg.lstsq(A, direct.ravel(), rcond=None)[0][0])
+        except Exception:
+            pass
+        flux_c = rel_flux[cand] * (f_t or 1.0)
+        implied = np.where(flux_c > 0, amp / flux_c, np.inf)
+        possible = (implied < 1.0) | (cand == 0)
+        per_sector.append({"sector": int(sector), "n_events": int(n_ev), "chi2": chi, "amp": amp, "aerr": aerr,
+                           "cand": cand, "possible": possible, "implied_depth": implied, "free": free,
+                           "target_xy": (float(xs[0] + dx), float(ys[0] + dy)), "sigma": sigma,
+                           "snr_target": float(amp[0] / aerr[0]) if aerr[0] > 0 else np.nan})
+        panels.append({"sector": int(sector), "direct": direct, "diff": diff, "err": err, "xs": xs + dx, "ys": ys + dy,
+                       "g": st["g"], "free": free})
+    if not per_sector:
+        return _verdict("pixels", "n/a", "no usable TESScut cutouts"), panels
+    # Combine sectors: total chi2 per star (stars missing from a sector's cutout are skipped there).
+    tot = {}
+    for s in per_sector:
+        for k, c, ok in zip(s["cand"], s["chi2"], s["possible"]):
+            if ok:
+                tot.setdefault(int(k), []).append(c)
+    n_sec = len(per_sector)
+    full = {k: sum(v) for k, v in tot.items() if len(v) == n_sec} or {0: sum(tot.get(0, [0]))}
+    best = min(full, key=full.get)
+    dchi = full.get(0, np.inf) - full[best]
+    snr = float(np.sqrt(np.nansum([max(s["snr_target"], 0) ** 2 for s in per_sector])))
+    # Free-centroid offset from the target, in arcsec, weighted over sectors.
+    offs = [(np.hypot(s["free"][0] - s["target_xy"][0], s["free"][1] - s["target_xy"][1]) * PIXEL_ARCSEC,
+             np.hypot(s["free"][2], s["free"][3]) * PIXEL_ARCSEC) for s in per_sector if np.isfinite(s["free"][0])]
+    off, off_err = (np.average([o[0] for o in offs], weights=[1 / max(o[1], 1) ** 2 for o in offs]),
+                    1 / np.sqrt(np.sum([1 / max(o[1], 1) ** 2 for o in offs]))) if offs else (np.nan, np.nan)
+    best_star = stars[best]
+    nums = dict(n_sectors=n_sec, diff_snr=snr, best_source=str(best_star["source_id"]), best_is_target=best == 0,
+                dchi2_target_minus_best=float(dchi), centroid_offset_arcsec=float(off), centroid_offset_err_arcsec=float(off_err),
+                best_sep_arcsec=float(best_star.get("sep", 0.0) or 0.0), best_g=float(st["g"][best]) if np.isfinite(st["g"][best]) else None,
+                sectors=[s["sector"] for s in per_sector])
+    if snr < 4:
+        return _verdict("pixels", "n/a", f"difference image too faint to locate the source (SNR {snr:.1f})", **nums), panels
+    if best != 0 and dchi > 9:
+        return _verdict("pixels", "fail", f"the dimming star is Gaia DR3 {best_star['source_id']} "
+                        f"({best_star.get('sep', 0):.0f}\" away, G={st['g'][best]:.1f}), not the target (dchi2 {dchi:.0f})", **nums), panels
+    if best != 0 and dchi > 4:
+        return _verdict("pixels", "warn", f"a neighbour {best_star.get('sep', 0):.0f}\" away fits slightly better (dchi2 {dchi:.1f})", **nums), panels
+    return _verdict("pixels", "pass", f"difference image centred on the target (SNR {snr:.1f}; offset {off:.0f}\" +- {off_err:.0f}\")", **nums), panels
+
+
+def pixel_figure(tic, panels, verdict):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    n = len(panels)
+    fig, axes = plt.subplots(2, n, figsize=(3.2 * n + 0.4, 6.6), squeeze=False, constrained_layout=True)
+    for j, p in enumerate(panels):
+        for i, (img, title) in enumerate(((p["direct"], f"S{p['sector']} direct"), (p["diff"], f"S{p['sector']} out − in"))):
+            ax = axes[i, j]
+            v = np.nanpercentile(np.abs(img), 99) if i else None
+            ax.imshow(img, origin="lower", cmap="viridis" if i == 0 else "RdBu_r",
+                      vmin=None if i == 0 else -v, vmax=None if i == 0 else v)
+            g = np.nan_to_num(p["g"], nan=20)
+            ms = np.clip(14 - g, 1.5, 10)
+            ax.scatter(p["xs"][1:], p["ys"][1:], s=ms[1:] ** 2, facecolors="none", edgecolors="w", lw=0.7)
+            ax.plot(p["xs"][0], p["ys"][0], "+", color="#00e5ff", ms=12, mew=2)
+            if i and np.isfinite(p["free"][0]):
+                ax.plot(p["free"][0], p["free"][1], "x", color="#ff3b3b", ms=10, mew=2)
+            ax.set_xlim(-0.5, img.shape[1] - 0.5)
+            ax.set_ylim(-0.5, img.shape[0] - 0.5)
+            ax.set_title(title, fontsize=9)
+            ax.set_xticks([])
+            ax.set_yticks([])
+    fig.suptitle(f"TIC {tic}: cyan + target, circles Gaia neighbours (size ~ brightness), red x difference-image centroid\n"
+                 f"{verdict['verdict'].upper()}: {verdict['reason']}", fontsize=8.5)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=90)
+    plt.close(fig)
+    return buf.getvalue()
+
+
+def events_figure(tic, lc, events, period, t0, dur, shape):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.4), constrained_layout=True)
+    ax = axes[0]
+    if events:
+        e = np.array([r["epoch"] for r in events])
+        d = np.array([r["depth"] for r in events]) * 1e6
+        s = np.array([r["err"] for r in events]) * 1e6
+        near = np.array([r["gap_dist_d"] < max(dur, 0.1) or r["coverage"] < 0.5 for r in events])
+        ax.errorbar(e[~near], d[~near], s[~near], fmt="o", ms=4, color="#2a6fdb", label="clean")
+        ax.errorbar(e[near], d[near], s[near], fmt="o", ms=4, color="#d68a45", label="next to a gap")
+        w = 1 / s**2
+        ax.axhline(np.sum(w * d) / w.sum(), color="#1d2330", lw=0.8)
+        ax.axhline(0, color="#9aa3b5", lw=0.6, ls=":")
+        ax.legend(fontsize=7)
+    ax.set_xlabel("transit number")
+    ax.set_ylabel("depth (ppm)")
+    ax.set_title("individual transits", fontsize=9)
+    ax = axes[1]
+    x = (lc["t"] - t0 + 0.5 * period) % period - 0.5 * period
+    z = np.abs(x) < 2.5 * dur
+    hrs = x[z] * 24
+    ax.plot(hrs, lc["y"][z] * 1e6, ".", ms=1.2, color="#9aa3b5")
+    if z.sum() > 40:
+        edges = np.linspace(hrs.min(), hrs.max(), 61)
+        i = np.clip(np.digitize(hrs, edges) - 1, 0, 59)
+        c = np.bincount(i, minlength=60)
+        m = np.bincount(i, weights=lc["y"][z] * 1e6, minlength=60) / np.maximum(c, 1)
+        ax.plot(0.5 * (edges[1:] + edges[:-1])[c > 0], m[c > 0], "o", ms=3, color="#1d2330")
+    if shape.get("t14_days"):
+        xx = np.linspace(hrs.min(), hrs.max(), 400)
+        ax.plot(xx, trapezoid(xx / 24, shape["depth"], shape["t14_days"], shape["ingress_frac"]) * 1e6, color="#d64545", lw=1)
+    ax.set_xlabel("hours from mid-transit")
+    ax.set_title(f"trapezoid fit: ingress {100 * (shape.get('ingress_frac') or 0):.0f}% of duration", fontsize=9)
+    fig.suptitle(f"TIC {tic}  P={period:.5f} d", fontsize=9)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=90)
+    plt.close(fig)
+    return buf.getvalue()
+
+
+# ---------------------------------------------------------------- catalogue-based tests
+
+def neighbour_test(neighbours, g_target, depth, contratio, cfg: VetTaskConfig):
+    """Which Gaia neighbours could produce the observed depth if they were eclipsing
+    binaries? A neighbour's light reaches the aperture with a weight that falls with
+    distance (Gaussian PSF of ~1 pixel, aperture ~2 pixels); its eclipse would have to be
+    depth * (total flux) / (its flux in the aperture) deep."""
+    if not neighbours:
+        return _verdict("neighbours", "pass", "no Gaia neighbours within 6 pixels", n_neighbours=0, n_can_mimic=0, can_mimic=[])
+    f_t = 1.0
+    rows = []
+    for n in neighbours:
+        if n.get("g") is None or not np.isfinite(n["g"]):
+            continue
+        f = 10 ** (-0.4 * (n["g"] - g_target))
+        r = n["sep"] / PIXEL_ARCSEC
+        weight = 1.0 if r < 2 else float(np.exp(-((r - 2) ** 2) / (2 * 1.0**2)))
+        rows.append({"source_id": str(n["source_id"]), "sep_arcsec": float(n["sep"]), "g": float(n["g"]),
+                     "flux_ratio": f, "weight": weight})
+    total = f_t + sum(r["flux_ratio"] * r["weight"] for r in rows)
+    mimic = []
+    for r in rows:
+        if r["weight"] <= 0:
+            continue
+        need = depth * total / (r["flux_ratio"] * r["weight"])
+        r["eclipse_depth_needed"] = float(need)
+        if need < cfg.max_eclipse_depth:
+            mimic.append(r)
+    mimic.sort(key=lambda r: r["eclipse_depth_needed"])
+    nums = dict(n_neighbours=len(rows), n_can_mimic=len(mimic), can_mimic=mimic[:5], dilution=float(1 / total),
+                tic_contratio=contratio)
+    if not mimic:
+        return _verdict("neighbours", "pass", f"no neighbour is bright enough to make a {depth * 1e6:.0f} ppm dip "
+                        f"(would need > {100 * cfg.max_eclipse_depth:.0f}% eclipses)", **nums)
+    b = mimic[0]
+    return _verdict("neighbours", "warn", f"{len(mimic)} neighbour(s) could mimic it; brightest: G={b['g']:.1f} at "
+                    f"{b['sep_arcsec']:.0f}\" (needs {100 * b['eclipse_depth_needed']:.1f}% eclipses). The pixel test decides.", **nums)
+
+
+def gaia_rv_test(g, period, mstar):
+    """Gaia DR3 binarity indicators for the target."""
+    if not g:
+        return _verdict("gaia_rv", "n/a", "no Gaia DR3 information")
+    ruwe = g.get("ruwe")
+    p = g.get("rv_chisq_pvalue")
+    gof = g.get("rv_renormalised_gof")
+    ntr = g.get("rv_nb_transits") or 0
+    rv_err = g.get("radial_velocity_error")
+    nums = {k: g.get(k) for k in ("ruwe", "rv_chisq_pvalue", "rv_renormalised_gof", "rv_nb_transits", "rv_amplitude_robust",
+                                  "radial_velocity_error", "ipd_frac_multi_peak", "non_single_star")}
+    # Epoch RV precision from the combined error (median of N epochs: err = sigma*sqrt(pi/2N)).
+    m2 = np.nan
+    if rv_err and ntr and np.isfinite(rv_err) and ntr >= 2 and mstar and np.isfinite(mstar):
+        sig_epoch = rv_err * np.sqrt(2 * ntr / np.pi)
+        k_max = 3.0 * sig_epoch / np.sqrt(ntr / 2.0) * 1e3      # m/s; ~3-sigma for a sinusoid
+        m2 = k_max * (period * 86400 / (2 * np.pi * G_SI)) ** (1 / 3) * (mstar * MSUN_KG) ** (2 / 3) / MJUP_KG
+    nums["companion_mass_limit_mjup"] = m2
+    variable = p is not None and np.isfinite(p) and p < 0.01 and gof is not None and gof > 4 and ntr >= 10
+    if variable:
+        return _verdict("gaia_rv", "fail", f"Gaia RVs vary (p={p:.1e}, gof {gof:.1f}, {ntr} epochs): spectroscopic binary", **nums)
+    if ruwe is not None and np.isfinite(ruwe) and ruwe > 1.4:
+        return _verdict("gaia_rv", "warn", f"RUWE {ruwe:.2f} > 1.4: likely an unresolved companion (blend risk)", **nums)
+    lim = f"; companions above ~{m2:.0f} M_J at this period ruled out (approx.)" if np.isfinite(m2) else ""
+    return _verdict("gaia_rv", "pass", f"RUWE {ruwe:.2f}, no RV variability detected{lim}" if ruwe else f"no RV variability detected{lim}", **nums)
+
+
+def combine(tests):
+    v = [t["verdict"] for t in tests]
+    if "fail" in v:
+        return "fail"
+    if "warn" in v:
+        return "warn"
+    return "pass"
+
+
+# ---------------------------------------------------------------- task handler
+
+def tess_vet(payload, ctx):
+    """payload: {"star": search payload star + gaia fields, "cand": {period, t0_btjd, duration,
+    depth, snr}, "gaia": {...}, "neighbours": [...]}"""
+    import pandas as pd
+    import pyarrow as pa
+
+    from ..cluster.tasks import TaskResult
+    from . import tess
+    cfg = VetTaskConfig(**{k: v for k, v in (ctx.job_config or {}).items() if k in VetTaskConfig.__dataclass_fields__})
+    star, cand = payload["star"], payload["cand"]
+    tic = int(star["tic"])
+    P, t0, dur, depth = float(cand["period"]), float(cand["t0_btjd"]), float(cand["duration"]), float(cand["depth"])
+    sectors, extras = [], []
+    for s in star["sectors"]:
+        path = tess.download(s["uri"], ctx.cache_dir)
+        t, f, e = tess.read_lightcurve(path, s["provenance"])
+        sectors.append((int(s["sector"]), t, f, e, float(s["exptime"])))
+        try:
+            extras.append(read_extra(path, s["provenance"]))
+        except Exception:
+            pass
+    lc = prepare(sectors, cfg)
+    tests = []
+    files = {}
+    if lc is None:
+        tests.append(_verdict("events", "n/a", "no usable light curve"))
+        events, shape = [], {}
+    else:
+        events = event_table(lc, P, t0, dur)
+        v, _ = test_events(events, depth, dur)
+        tests.append(v)
+        tests.append(test_halves(events))
+        shape = test_shape(lc, P, t0, dur)
+        tests.append(shape)
+        files[f"tic{tic}_events.png"] = events_figure(tic, lc, events, P, t0, dur, shape)
+    tests.append(test_aperture(extras, P, t0, dur, cfg.window_days))
+    tests.append(test_centroid(extras, P, t0, dur, depth))
+    gaia = payload.get("gaia") or {}
+    nb = payload.get("neighbours") or []
+    g_t = gaia.get("g")
+    tests.append(neighbour_test(nb, g_t if g_t is not None else 12.0, depth, star.get("contratio"), cfg))
+    tests.append(gaia_rv_test(gaia, P, star.get("mass")))
+    # Difference images for the sectors with the most transits.
+    counts = {}
+    for r in events:
+        counts[r["sector"]] = counts.get(r["sector"], 0) + 1
+    order = sorted(counts, key=lambda s: -counts[s])
+    try:
+        pv, panels = pixel_test(tic, gaia.get("ra", star.get("ra")), gaia.get("dec", star.get("dec")),
+                                {"source_id": star.get("source_id"), "pmra": gaia.get("pmra"), "pmdec": gaia.get("pmdec"),
+                                 "g": g_t}, nb, order, P, t0, dur, depth, cfg, ctx.cache_dir, ctx.log)
+    except Exception as e:
+        pv, panels = _verdict("pixels", "n/a", f"pixel analysis failed: {type(e).__name__}: {str(e)[:80]}"), []
+    tests.append(pv)
+    if panels:
+        files[f"tic{tic}_pixels.png"] = pixel_figure(tic, panels, pv)
+    verdict = combine(tests)
+    report = {"tic": tic, "source_id": str(star.get("source_id")), "verdict": verdict, "tests": tests,
+              "events": events, "cand": cand, "files": sorted(files)}
+    row = {"object_id": tic, "verdict": verdict, "report": _json(report)}
+    for t in tests:
+        row[f"{t['test']}_verdict"] = t["verdict"]
+    table = pa.Table.from_pandas(pd.DataFrame([row]), preserve_index=False)
+    result = {"object_id": tic, "disposition": verdict, "snr": cand.get("snr"), "period": P, "depth": depth,
+              "duration": dur, "flags": ",".join(f"{t['test']}:{t['verdict']}" for t in tests),
+              "extra": {"report": report}, "plot": f"tic{tic}_pixels.png" if panels else (f"tic{tic}_events.png" if files else None)}
+    return TaskResult(table=table, results=[result], files=files, summary={"n_objects": 1, "verdict": verdict})
+
+
+def _json(x):
+    import json
+    return json.dumps(_finite(x), default=lambda o: o.tolist() if isinstance(o, np.ndarray) else str(o))
+
+
+def _finite(x):
+    if isinstance(x, dict):
+        return {k: _finite(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_finite(v) for v in x]
+    if isinstance(x, (float, np.floating)):
+        return None if not np.isfinite(x) else float(x)
+    if isinstance(x, np.integer):
+        return int(x)
+    if isinstance(x, np.bool_):
+        return bool(x)
+    return x
+

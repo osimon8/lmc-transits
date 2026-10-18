@@ -18,28 +18,41 @@ def test_period_ratio_aliases():
     assert period_ratio(3.0, 0.0, 0.003) is None
 
 
-def _m(catalog, relation="same", ratio="1:1", disposition=""):
-    return {"catalog": catalog, "relation": relation, "ratio": ratio, "disposition": disposition}
+def _m(kind, relation="same", ratio="1:1", catalog="x"):
+    return {"catalog": catalog, "kind": kind, "relation": relation, "ratio": ratio}
 
 
 def test_status_precedence():
     assert _status(3.0, [], []) == "new"
-    assert _status(3.0, [_m("NASA Exoplanet Archive")], []) == "known_planet"
-    assert _status(3.0, [_m("TOI", disposition="KP")], []) == "known_planet"
-    assert _status(3.0, [_m("TOI", disposition="FP")], []) == "known_fp"
-    assert _status(3.0, [_m("TOI", disposition="PC")], []) == "toi"
-    # a known planet at a *different* period: possibly a new planet in a known system
-    assert _status(3.0, [_m("NASA Exoplanet Archive", ratio=None)], []) == "known_host"
-    assert _status(3.0, [_m("TESS EB (Prša+2022)", ratio=None)], []) == "known_eb"
-    assert _status(3.0, [_m("VSX", disposition="EA")], []) == "known_eb"
-    assert _status(3.0, [_m("VSX", disposition="RRAB", ratio=None)], []) == "known_variable"
-    assert _status(3.0, [_m("Gaia DR3 EB", relation="neighbour")], []) == "contaminated"
+    assert _status(3.0, [_m("planet")], []) == "known_planet"
+    assert _status(3.0, [_m("fp")], []) == "known_fp"
+    assert _status(3.0, [_m("toi")], []) == "toi"
+    assert _status(3.0, [_m("pc")], []) == "known_pc"
+    # a known planet / candidate at a *different* period: possibly a new planet in a known system
+    assert _status(3.0, [_m("planet", ratio=None)], []) == "known_host"
+    assert _status(3.0, [_m("pc", ratio=None)], []) == "known_host"
+    assert _status(3.0, [_m("planet_lit", ratio=None)], []) == "known_host"
+    assert _status(3.0, [_m("eb", ratio=None)], []) == "known_eb"
+    assert _status(3.0, [_m("binary", ratio=None)], []) == "known_binary"
+    assert _status(3.0, [_m("variable", ratio=None)], []) == "known_variable"
+    assert _status(3.0, [_m("eb", relation="neighbour")], []) == "contaminated"
+    # a neighbour's planet candidate at our period is contamination too (one of them is wrong)
+    assert _status(3.0, [_m("pc", relation="neighbour")], []) == "contaminated"
     # same-star EB outranks a contaminating neighbour; planet outranks everything
-    assert _status(3.0, [_m("Gaia DR3 EB", relation="neighbour"), _m("TESS EB (Prša+2022)")], []) == "known_eb"
-    assert _status(3.0, [_m("TESS EB (Prša+2022)"), _m("NASA Exoplanet Archive")], []) == "known_planet"
+    assert _status(3.0, [_m("eb", relation="neighbour"), _m("eb", ratio=None)], []) == "known_eb"
+    assert _status(3.0, [_m("eb"), _m("planet")], []) == "known_planet"
     # pile-up periods only matter when nothing else applies
     assert _status(13.5, [], [(13.0, 14.0, 9.0, 100)]) == "systematic"
+    assert _status(13.5, [_m("variable", ratio=None)], [(13.0, 14.0, 9.0, 100)]) == "known_variable"
     assert _status(12.0, [], [(13.0, 14.0, 9.0, 100)]) == "new"
+
+
+def test_catalogue_kinds():
+    assert known._pc_kind("FP") == "fp" and known._pc_kind("pFP") == "fp" and known._pc_kind("FALSE POSITIVE") == "fp"
+    assert known._pc_kind("KP") == "planet" and known._pc_kind("CONFIRMED") == "planet"
+    assert known._pc_kind("PC") == "pc" and known._pc_kind("") == "pc" and known._pc_kind("CANDIDATE") == "pc"
+    assert known._is_eclipsing_type("EA") and known._is_eclipsing_type("EW|EA") and known._is_eclipsing_type("E:")
+    assert not known._is_eclipsing_type("EP") and not known._is_eclipsing_type("ROT") and not known._is_eclipsing_type("RRAB")
 
 
 def test_systematic_periods_finds_pileup_not_smooth_rise():

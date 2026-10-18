@@ -21,10 +21,12 @@ def code_version():
                            capture_output=True, text=True, timeout=5).stdout.strip()
         # Uncommitted edits get their own version (hash of the diff), so workers running
         # older uncommitted code are still told to update.
+        # Bytes, not text: the diff can contain non-ASCII, and services may run with an
+        # ASCII locale (a text decode here once failed every task on the worker).
         diff = subprocess.run(["git", "-C", str(root), "diff", "HEAD", "--", "src", "pyproject.toml"],
-                              capture_output=True, text=True, timeout=5).stdout
+                              capture_output=True, timeout=5).stdout
         if not h:
             return "unknown"
-        return h + (f"-dirty-{hashlib.sha1(diff.encode()).hexdigest()[:6]}" if diff else "")
-    except (OSError, subprocess.SubprocessError):
+        return h + (f"-dirty-{hashlib.sha1(diff).hexdigest()[:6]}" if diff else "")
+    except Exception:       # reporting a version must never fail a task
         return "unknown"
