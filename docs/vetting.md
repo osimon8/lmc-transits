@@ -200,6 +200,32 @@ pairs, and detached ones can give masses and radii without stellar models. New v
 are reported to the AAVSO's VSX, which takes submissions from amateurs with the
 supporting data.
 
+## Keeping the vetting honest
+
+- **Calibration on known TOIs** (`lmc halo calibrate`, `--report` → [calibration.md](calibration.md)):
+  - ~640 TOIs with TFOP answers (confirmed/known planets, false positives, false alarms),
+    searched and vetted like our candidates;
+  - vetted *at their catalogued ephemerides*, so the vetting is measured separately from
+    the search;
+  - gives the rate at which each test rejects real planets and catches false positives,
+    broken down by kind of false positive.
+- **Injection through the vetting** (`lmc halo inject-vet`, `--report`): synthetic planets
+  put into real light curves, apertures and pixel cubes, then vetted. This covers sizes
+  and periods where few known planets exist. Its first trial found three rules that
+  rejected real shallow planets ([run-log.md](run-log.md)).
+- **Regression suite** (`lmc halo regress`, `tests/golden/vet_cases.json`): known cases
+  (real candidates, confirmed blends, injected planets) that every rule change must still
+  get right. It exits with code 1 if an outcome changes. Run it before committing a rule
+  change.
+- **Human review** (dashboard drawer → *Review*):
+  - a checklist (individual transits, shape, odd/even and secondary, pixels, neighbours,
+    catalogues, the star), a verdict (planet candidate / likely false positive / unsure),
+    notes and the reviewer's name;
+  - stored as `review` annotations and shown on the Results and Shortlist pages and in
+    the ledger.
+
+  Nothing goes to ExoFOP without one.
+
 ## Stage 5: what this project cannot do
 
 A candidate that passes everything here is a *vetted candidate*, not a planet. The
@@ -208,10 +234,17 @@ remaining steps, roughly in order:
 1. **Check ExoFOP again.** Someone may have started observing it since our catalogue
    download. ExoFOP's target page is linked from the drawer.
 2. **Statistical validation** with [TRICERATOPS](https://github.com/stevengiacalone/triceratops)
-   (Giacalone et al. 2021). It computes the probability that the signal is a planet on the
-   target rather than an EB or a blend with a nearby star, using the TESS data and the
-   Gaia neighbours. Not run yet. It pins numpy < 2 and scipy < 1.14, so it needs its own
-   virtual environment rather than this project's.
+   (Giacalone et al. 2021), now part of the pipeline (`halo/validate.py`). It computes the
+   probability that the signal is a planet on the target rather than any false-positive
+   scenario it models: an EB on the target, a hierarchical EB, a background EB, or a
+   planet or EB on each nearby star. It gives FPP and NFPP. Thresholds:
+   - **validated:** FPP < 0.015 and NFPP < 0.001;
+   - **likely planet:** FPP < 0.5 and NFPP < 0.001;
+   - **likely false positive:** FPP > 0.5 or NFPP > 0.1.
+
+   It runs in its own virtual environment (`~/.local/share/lmc-transits/tri-venv`, since
+   it pins numpy < 2 / scipy < 1.14) through `scripts/triceratops_run.py`, takes minutes
+   per candidate, and is meant for the shortlist.
 3. **Report it.** Submit it as a CTOI (Community TESS Object of Interest) on ExoFOP.
    That's how amateurs and independent teams hand candidates to the TESS Follow-up
    Observing Program (TFOP). Submitting needs an ExoFOP account.
