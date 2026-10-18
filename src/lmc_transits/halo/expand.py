@@ -11,7 +11,7 @@ astrometry), G < 16, v_tan > 200 km/s, M_G > 2 (dwarfs and subgiants). Populatio
 "halo_vtan": kinematic halo stars without the orbit/chemistry tags of the RVS sample;
 mh_gspphot (Gaia XP metallicity) is carried as a rough metallicity.
 
-The query runs in ~1000 small random_index slices (the archive's synchronous endpoint
+The query runs in ~2000 small random_index slices, one at a time (the archive's synchronous endpoint
 times out on bigger ones), each cached under DATA_DIR/halo/expand_slices/, so it can be
 interrupted and resumed. Writes DATA_DIR/halo/expanded_targets.parquet.
 """
@@ -37,7 +37,7 @@ WHERE g.random_index >= {lo} AND g.random_index < {hi}
 SLICE_DIR = HALO_DIR / "expand_slices"
 
 
-def query_slices(n_slices=1000, gmax=16.0, vt=200.0, workers=2, log=print):
+def query_slices(n_slices=2000, gmax=16.0, vt=200.0, workers=1, log=print):
     SLICE_DIR.mkdir(parents=True, exist_ok=True)
     edges = np.linspace(0, RANDOM_INDEX_MAX, n_slices + 1).astype(np.int64)
     todo = [(int(a), int(b)) for a, b in zip(edges[:-1], edges[1:]) if not (SLICE_DIR / f"{a}_{b}.parquet").exists()]
