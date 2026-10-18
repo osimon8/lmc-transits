@@ -297,6 +297,14 @@ command. Details in [cluster.md](cluster.md#picking-up-after-an-interruption). I
 re-run `lmc halo run` (it skips finished work); workers and the coordinator restart
 themselves under systemd.
 
+### Memory
+
+Workers also claim only as many tasks as memory allows: (available memory − 4 GB) ÷ 1 GB
+per task (`--min-free-mem-gb` / `LMC_MIN_FREE_MEM_GB`, `LMC_TASK_MEM_GB`). On 2026-10-18
+orion ran out of memory with 10 slots plus the coordinator, TRICERATOPS and its
+home-server services: swap filled, the OOM killer fired from NetworkManager, and
+Tailscale stalled, dropping remote connections. orion's worker now runs 6 slots.
+
 ## New TESS data (weekly refresh)
 
 `lmc-refresh.timer` runs `lmc halo refresh` daily at 09:30 (`src/lmc_transits/halo/refresh.py`).

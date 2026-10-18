@@ -331,6 +331,8 @@ def main(argv=None):
                    "(default 20, or $LMC_CACHE_MAX_GB; 0 keeps nothing between tasks)")
     w.add_argument("--min-free-gb", type=float, help="keep at least this much disk free: trim the cache, then stop taking "
                    "tasks (default 10, or $LMC_MIN_FREE_GB)")
+    w.add_argument("--min-free-mem-gb", type=float, help="keep at least this much memory available: claim fewer tasks "
+                   "(default 4, or $LMC_MIN_FREE_MEM_GB; $LMC_TASK_MEM_GB is the per-task estimate, default 1)")
     w.add_argument("--name", help="suffix for the worker id, to run several on one host")
     w.add_argument("--kinds", help="comma-separated task kinds to accept (default: all)")
     w.add_argument("--exit-when-idle", type=float, metavar="MIN", help="exit after this many idle minutes")

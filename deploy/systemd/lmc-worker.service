@@ -14,7 +14,7 @@ Environment=LMC_CACHE_DIR=/home/owen/fast/astro-scratch/lmc-transits/cache
 # orion keeps a big cache on the 458 GB scratch disk; other machines default to 20 GB / 10 GB free
 Environment=LMC_CACHE_MAX_GB=250
 Environment=LMC_MIN_FREE_GB=30
-ExecStart=/usr/bin/env bash %h/.local/share/lmc-transits/worker.sh --slots 10
+ExecStart=/usr/bin/env bash %h/.local/share/lmc-transits/worker.sh --slots 6
 # SIGTERM makes the worker drain (finish running tasks, upload, exit).
 KillSignal=SIGTERM
 TimeoutStopSec=900

@@ -417,3 +417,13 @@ def test_alerts_without_config_send_nothing(tmp_path):
     t = st.claim("w", ["sleep"], 1, 0, 60)[0]
     st.complete(t["id"], "w", None, {}, [], 0.1, "v1")
     assert len(a.check()) == 1 and sent == []    # logged as an event, not sent
+
+
+def test_memory_guard_limits_claims(monkeypatch):
+    from types import SimpleNamespace
+    from lmc_transits.cluster import worker
+    g = worker.MemoryGuard(min_free_gb=4, task_gb=1)
+    monkeypatch.setattr(worker.psutil, "virtual_memory", lambda: SimpleNamespace(available=6.5 * 2**30))
+    assert g.allowed(10, log=lambda *a: None) == 2 and not g.low
+    monkeypatch.setattr(worker.psutil, "virtual_memory", lambda: SimpleNamespace(available=3 * 2**30))
+    assert g.allowed(5, log=lambda *a: None) == 0 and g.low

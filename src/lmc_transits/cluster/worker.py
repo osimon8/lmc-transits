@@ -34,6 +34,8 @@ from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
+import psutil
+
 from ..version import code_version
 from .client import Coordinator, Unavailable
 from .tasks import HANDLERS
@@ -252,12 +254,37 @@ def _json_default(x):
     return str(x)
 
 
+class MemoryGuard:
+    """Claims only as many new tasks as memory allows: (available - min_free_gb) / task_gb.
+    orion (which also runs the coordinator and home-server services) ran out of memory on
+    2026-10-18 with 10 slots: swap full, the OOM killer firing from NetworkManager, and
+    Tailscale stalling, i.e. dropped connections for everyone using the machine."""
+
+    def __init__(self, min_free_gb=4.0, task_gb=1.0):
+        self.min_free = max(0.0, float(min_free_gb)) * 2**30
+        self.task = max(0.1, float(task_gb)) * 2**30
+        self.low = False
+
+    def allowed(self, want, log=print):
+        try:
+            avail = psutil.virtual_memory().available
+        except Exception:
+            return want
+        n = int(max(0.0, avail - self.min_free) // self.task)
+        low = n < want and n == 0
+        if low != self.low:
+            log(f"memory: {avail / 2**30:.1f} GB available, reserve {self.min_free / 2**30:.0f} GB: "
+                + ("not taking new tasks" if low else "taking tasks again"))
+            self.low = low
+        return min(want, n)
+
+
 # ---------------------------------------------------------------- worker main
 
 class Worker:
     def __init__(self, coordinator_url, slots=None, gpu="auto", cache_dir=None, name=None,
                  kinds=None, exit_when_idle=None, auto_update=False, claim_interval=2.0,
-                 cache_max_gb=None, min_free_gb=None):
+                 cache_max_gb=None, min_free_gb=None, min_free_mem_gb=None):
         self.coord = Coordinator(coordinator_url)
         self.hostname = socket.gethostname()
         self.worker_id = f"{self.hostname}-{name}" if name else self.hostname
@@ -275,6 +302,9 @@ class Worker:
             cache_max_gb if cache_max_gb is not None else float(os.environ.get("LMC_CACHE_MAX_GB", 20)),
             min_free_gb if min_free_gb is not None else float(os.environ.get("LMC_MIN_FREE_GB", 10)))
         self.last_disk_check = 0.0
+        self.mem = MemoryGuard(
+            min_free_mem_gb if min_free_mem_gb is not None else float(os.environ.get("LMC_MIN_FREE_MEM_GB", 4)),
+            float(os.environ.get("LMC_TASK_MEM_GB", 1.0)))
         (self.outbox / "rejected").mkdir(exist_ok=True)
         self.kinds = kinds or list(HANDLERS)
         self.exit_when_idle = exit_when_idle
@@ -315,7 +345,7 @@ class Worker:
                 "cache_gb": round(self.disk.last_size / 2**30, 2),
                 "cache_max_gb": round(self.disk.max_bytes / 2**30, 1),
                 "disk_free_gb": round(self.disk.free_bytes() / 2**30, 1),
-                "disk_low": self.disk.low,
+                "disk_low": self.disk.low, "mem_low": self.mem.low,
                 "gpu": gpu_stats() if self.n_gpu else None}
 
     # -- loops
@@ -407,6 +437,9 @@ class Worker:
                 free_cpu = self.n_cpu - sum(1 for _, _, g in self.running.values() if g is None)
                 busy_gpu = {g for _, _, g in self.running.values() if g is not None}
                 free_gpu = [i for i in range(self.n_gpu) if i not in busy_gpu]
+                free_cpu = self.mem.allowed(free_cpu, log=log) if free_cpu > 0 else free_cpu
+                if free_gpu and self.mem.allowed(1, log=lambda *a: None) == 0:
+                    free_gpu = []
                 if not self.draining and not self.disk.low and (free_cpu > 0 or free_gpu):
                     try:
                         tasks = self.coord.claim(self.worker_id, self.kinds, free_cpu, len(free_gpu))
@@ -518,6 +551,7 @@ class Worker:
 def main(args):
     w = Worker(args.coordinator, slots=args.slots, gpu=args.gpu, cache_dir=args.cache_dir, name=args.name,
                kinds=args.kinds.split(",") if args.kinds else None, exit_when_idle=args.exit_when_idle,
-               auto_update=args.auto_update, cache_max_gb=args.cache_max_gb, min_free_gb=args.min_free_gb)
+               auto_update=args.auto_update, cache_max_gb=args.cache_max_gb, min_free_gb=args.min_free_gb,
+               min_free_mem_gb=getattr(args, "min_free_mem_gb", None))
     return w.run()
 
