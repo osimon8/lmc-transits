@@ -314,6 +314,7 @@ const VET_TEST = {
   events: "Individual transits", halves: "First vs second half", shape: "Transit shape", aperture: "Aperture size (QLP)",
   centroid: "Centroid shift (SPOC)", pixels: "Difference image (TESScut)", neighbours: "Neighbours that could mimic it",
   gaia_rv: "Gaia binarity", null: "Null test (inverted light curves)", ztf: "ZTF (ground-based, 1″ pixels)",
+  atlas: "ATLAS (ground-based, south)", products: "Other reductions (TGLC, TESS-SPOC, QLP)", detrending: "Detrending robustness",
 };
 
 function vetPane(r) {

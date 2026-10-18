@@ -151,6 +151,9 @@ const HELP = {
   <li><b>Neighbours</b>: Gaia stars bright enough to fake the dip if they were eclipsing binaries. Those within 10″ can't be separated by TESS at all.</li>
   <li><b>ZTF</b>: a ground-based survey with 1″ pixels. Its light curves of the target and each neighbour, folded at our period, show which star actually dips.</li>
   <li><b>Gaia binarity</b>: RUWE (astrometric wobble) and radial-velocity scatter reveal stellar companions.</li>
+  <li><b>Other reductions</b>: the dip measured in independent light curves of the same data (TGLC, TESS-SPOC, QLP). TGLC subtracts neighbours' light using Gaia, so a dip that vanishes there is a blend.</li>
+  <li><b>Detrending</b>: the signal measured with several detrending filters; a processing artefact changes, a transit doesn't.</li>
+  <li><b>ATLAS</b>: like ZTF, for the southern sky and stars ZTF can't measure.</li>
   <li><b>Null test</b>: how many equally strong signals the search finds in flipped (noise-only) light curves at this SNR and period.</li>
   </ul>
   <p>Figures: individual transit depths over time (blue clean, orange next to a gap), the folded transit with the trapezoid fit, and difference images per sector (cyan + target, white circles Gaia stars sized by brightness, red × where the dimming source was located).</p>`,

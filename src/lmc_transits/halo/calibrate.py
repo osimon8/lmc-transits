@@ -187,6 +187,9 @@ def submit(coord, log=print):
     log(f"calib-vet-v1: {r['submitted']} TOIs ({r['added']} new)")
 
 
+# Tests added in step 2 of the hardening plan; the report also shows verdicts without them.
+NEW_TESTS = ("products", "detrending")
+
 FP_KINDS = [  # (label, regex over the TFOP comment), first match wins
     ("nearby EB / off-target", r"NEB|nearby|neighbo|off.?target|centroid|offset|contaminat|blend"),
     ("spectroscopic binary / RV", r"\bSB\d?\b|RV|radial velocit|spectroscopic binary|large amplitude|stellar companion"),
@@ -286,7 +289,9 @@ def report(coord, log=print, out=None):
             tests.append(z)
         if tab is not None:
             tests.append(null_verdict(rep["cand"].get("snr") or 20, r["period"], -1, tab, pd.DataFrame(), ranges))
+        base = [t for t in tests if t["test"] not in NEW_TESTS]
         row = {"tic": int(r["object_id"]), "source_id": int(rep["source_id"]), "verdict": combine(tests),
+               "verdict_before": combine(base),
                **{t["test"]: t["verdict"] for t in tests}}
         row["first_fail"] = next((t for t in REJECT_ORDER if row.get(t) == "fail"), None)
         out_rows.append(row)
@@ -327,11 +332,11 @@ def write_doc(cal, rec, v, out=None):
         L.append("## Vetting at the catalogued ephemeris\n")
         L.append("Overall verdict per class. For planets, **fail = a real planet wrongly rejected**; for false "
                  "positives and false alarms, fail = correctly rejected.\n")
-        L.append("| Class | n | fail | warn | pass |")
-        L.append("|---|---|---|---|---|")
+        L.append("| Class | n | fail | warn | pass | fail without the new tests (" + ", ".join(NEW_TESTS) + ") |")
+        L.append("|---|---|---|---|---|---|")
         for k, g in v.groupby("population"):
             L.append(f"| {k} | {len(g)} | {_pct((g['verdict'] == 'fail').mean())} | {_pct((g['verdict'] == 'warn').mean())} | "
-                     f"{_pct((g['verdict'] == 'pass').mean())} |")
+                     f"{_pct((g['verdict'] == 'pass').mean())} | {_pct((g['verdict_before'] == 'fail').mean())} |")
         L.append("\n### Per test\n")
         L.append("Fail rate of each test per class (n/a excluded from the denominator). A good test fails few planets "
                  "and many false positives.\n")
