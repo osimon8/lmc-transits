@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install (or update) and run an lmc-transits worker. Served by the coordinator:
+# Install (or update) and run an lmc-transits worker on Linux or macOS. Served by the coordinator:
 #
 #   curl -fsSL http://100.115.244.62:8770/bootstrap/worker.sh -o worker.sh
 #   LMC_TOKEN=<token> bash worker.sh [worker options, e.g. --slots 6]

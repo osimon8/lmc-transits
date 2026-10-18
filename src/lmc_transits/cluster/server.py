@@ -508,7 +508,8 @@ def _routes(app):
     @app.get("/bootstrap/{name}", response_class=PlainTextResponse)
     def bootstrap(name: str, request: Request):
         scripts = {"worker.sh": "linux/worker.sh", "worker.ps1": "windows/worker.ps1",
-                   "lmc-worker-remote.service": "systemd/lmc-worker-remote.service"}
+                   "lmc-worker-remote.service": "systemd/lmc-worker-remote.service",
+                   "com.lmc-transits.worker.plist": "macos/com.lmc-transits.worker.plist"}
         if name not in scripts:
             raise HTTPException(404, "no such script")
         text = (REPO_ROOT / "deploy" / scripts[name]).read_text()

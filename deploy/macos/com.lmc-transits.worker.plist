@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  lmc-transits worker as a macOS LaunchAgent (runs while you are logged in).
+  Install:
+    curl -fsSL __COORDINATOR__/bootstrap/com.lmc-transits.worker.plist -o ~/Library/LaunchAgents/com.lmc-transits.worker.plist
+    launchctl load -w ~/Library/LaunchAgents/com.lmc-transits.worker.plist
+  Logs: /tmp/lmc-worker.log. Stop: launchctl unload ~/Library/LaunchAgents/com.lmc-transits.worker.plist
+  caffeinate -i keeps the Mac from idle-sleeping while the worker runs (on battery too;
+  the display can still sleep). Exit code 3 (drained/stopped from the dashboard) is mapped
+  to 0 so launchd does not restart a parked worker. Change "6" to the number of slots.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.lmc-transits.worker</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>-c</string>
+    <string>caffeinate -i /bin/bash "$HOME/.local/share/lmc-transits/worker.sh" --slots 6; rc=$?; [ $rc -eq 3 ] &amp;&amp; exit 0; exit $rc</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>StandardOutPath</key><string>/tmp/lmc-worker.log</string>
+  <key>StandardErrorPath</key><string>/tmp/lmc-worker.log</string>
+</dict>
+</plist>

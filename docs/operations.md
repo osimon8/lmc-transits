@@ -92,7 +92,7 @@ node runs exactly the coordinator's version.
 ≤1 GB RAM for Track A. Default is cores − 1. On machines you also use, leave headroom:
 `--slots 6` on an 8-core laptop. Each GPU gets one extra GPU slot automatically.
 
-### Linux (the laptop)
+### Linux
 
 ```bash
 mkdir -p ~/.config/lmc-transits ~/.local/share/lmc-transits
@@ -116,6 +116,41 @@ For it to run without you logged in, enable lingering on the laptop too
 (`sudo loginctl enable-linger $USER`). On battery, `--exit-when-idle 30` lets it stop
 when there's no work.
 
+### macOS (the laptop)
+
+The Linux bootstrap script works on macOS as is (it installs `uv` and Python 3.12 in
+your home directory; nothing system-wide). A Mac has no NVIDIA GPU, so the worker uses
+CPU slots only; Apple Silicon is fine.
+
+In Terminal (Tailscale running and logged in):
+
+```bash
+mkdir -p ~/.config/lmc-transits ~/.local/share/lmc-transits
+pbpaste > ~/.config/lmc-transits/token && chmod 600 ~/.config/lmc-transits/token   # after copying the token (see below)
+curl -fsSL http://100.115.244.62:8770/bootstrap/worker.sh -o ~/.local/share/lmc-transits/worker.sh
+caffeinate -i bash ~/.local/share/lmc-transits/worker.sh --slots 6    # first run in the foreground; Ctrl-C drains
+```
+
+`caffeinate -i` stops the Mac from idle-sleeping while the worker runs. With the lid
+closed, a MacBook sleeps regardless unless it's on power with an external display, so
+leave it open. Use about two fewer slots than performance cores
+(`sysctl -n hw.perflevel0.physicalcpu`).
+
+To run it in the background at every login (a LaunchAgent; restarts after crashes and
+code updates, stays stopped after **Drain/Stop** on the dashboard):
+
+```bash
+curl -fsSL http://100.115.244.62:8770/bootstrap/com.lmc-transits.worker.plist -o ~/Library/LaunchAgents/com.lmc-transits.worker.plist
+# optional: edit "--slots 6" in that file
+launchctl load -w ~/Library/LaunchAgents/com.lmc-transits.worker.plist
+tail -f /tmp/lmc-worker.log
+# to remove: launchctl unload -w ~/Library/LaunchAgents/com.lmc-transits.worker.plist
+```
+
+**Getting the token onto another machine.** On orion, `cat ~/.config/lmc-transits/token`
+and copy it, or from the other machine `ssh orion cat .config/lmc-transits/token`.
+Never put it in a file inside the repository.
+
 ### Windows (the desktop)
 
 In PowerShell (Tailscale running):
@@ -132,6 +167,11 @@ To start it at login: Task Scheduler → Create Task → Triggers: *At log on* �
 *Run whether user is logged on or not* if you want it to run without a session.
 An NVIDIA GPU is used automatically. Windows may ask once to allow Python through the
 firewall; outbound access is all it needs, so you can decline inbound.
+
+For overnight runs, stop the PC from sleeping: Settings → System → Power & battery →
+Screen and sleep → *When plugged in, put my device to sleep after*: **Never** (the screen
+can still turn off). Use about two fewer slots than logical cores if you're using the PC
+at the same time. The GPU slot is extra.
 
 ### EC2 (rented capacity)
 
