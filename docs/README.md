@@ -22,8 +22,13 @@ Start with the project [README](../README.md). Then:
 - [data-sources.md](data-sources.md): survey of usable datasets.
 
 **What happened**
+- [candidates.md](candidates.md): the candidate ledger, generated from the data by
+  `lmc halo ledger`. The funnel from search to shortlist, every rejected candidate with
+  the reason, the controls, and the current shortlist. Git history keeps every earlier
+  version.
 - [run-log.md](run-log.md): a lab notebook. Every run with its code version,
-  settings, numbers, problems and fixes.
+  settings, numbers, problems and fixes, including how the candidate list was refined
+  step by step and why each vetting rule changed.
 
 **Running it**
 - [operations.md](operations.md): runbook. Services, everyday commands, adding and
@@ -52,3 +57,7 @@ Start with the project [README](../README.md). Then:
   the run-log entry says where it came from.
 - Results are described for what they are: "candidate" means a signal that passed
   the automatic checks, not a planet.
+- Rejected candidates are never deleted. The ledger lists each one with the stage and
+  reason, and is regenerated and committed whenever a stage changes.
+- A vetting rule change is recorded in the run log, with the candidate that prompted it
+  and the effect on the counts.

@@ -116,3 +116,10 @@ def test_gaia_rv():
     ok = vet.gaia_rv_test({"ruwe": 1.0, "rv_chisq_pvalue": 0.4, "rv_renormalised_gof": 0.5, "rv_nb_transits": 16,
                            "radial_velocity_error": 1.0}, 3.0, 0.8)
     assert ok["verdict"] == "pass" and 5 < ok["companion_mass_limit_mjup"] < 100
+
+
+def test_far_centroid_fails_even_without_a_better_gaia_star():
+    pv = {"test": "pixels", "verdict": "warn", "reason": "x", "centroid_offset_arcsec": 163.0, "centroid_offset_err_arcsec": 5.0}
+    assert vet.pixel_offset_rule(pv)["verdict"] == "fail"
+    assert vet.pixel_offset_rule(dict(pv, centroid_offset_arcsec=15.0))["verdict"] == "warn"     # under a pixel
+    assert vet.pixel_offset_rule(dict(pv, centroid_offset_err_arcsec=40.0))["verdict"] == "warn"  # not significant

@@ -314,6 +314,7 @@ def vet_report(coord, search_job="halo-search-v1", vet_job=None, null_job=None, 
     """Combine the deep-vetting job and the null test into one verdict per candidate, store
     it as 'vet' annotations on the search job, and write jobs/<search_job>/vetting.parquet
     and null_test.csv."""
+    from . import vet
     from .vet import combine
     vet_job = vet_job or f"{search_job}-vet-v2"
     rows = fetch_results(coord, vet_job)
@@ -328,6 +329,15 @@ def vet_report(coord, search_job="halo-search-v1", vet_job=None, null_job=None, 
     for r in rows:
         rep = r["extra"]["report"]
         tests = [t for t in rep["tests"] if t["test"] != "null"]
+        # Rules refined after the vetting job ran are re-applied here (vet.py applies them too).
+        pix = next((t for t in tests if t["test"] == "pixels"), None)
+        if pix is not None:
+            new = vet.pixel_offset_rule(pix)
+            tests = [new if t is pix else t for t in tests]
+            nb = next((t for t in tests if t["test"] == "neighbours"), None)
+            if nb is not None and new is not pix and nb["verdict"] == "warn" and "the pixel test decides" in nb["reason"]:
+                tests = [dict(nb, verdict="pass", reason=nb["reason"].rsplit(", but it was", 1)[0]
+                              + ": it puts the source elsewhere (see pixels)") if t is nb else t for t in tests]
         if tab is not None:
             tests.append(null_verdict(r["snr"], r["period"], int(r["object_id"]), tab, null_by_tic, ranges))
         verdict = combine(tests)
@@ -348,4 +358,139 @@ def vet_report(coord, search_job="halo-search-v1", vet_job=None, null_job=None, 
         log(tab.to_string())
     if len(df):
         log(df.groupby(["known", "verdict"]).size().unstack(fill_value=0).to_string())
+        ledger(search_job, log=log)
     return df
+
+
+# Order in which a failed test is reported as *the* reason a candidate was rejected: the
+# most decisive evidence first (the dip is on another star), then the light curve itself.
+REJECT_ORDER = ["pixels", "aperture", "centroid", "gaia_rv", "events", "halves", "null", "shape", "neighbours"]
+EXPLAINED = {"known_planet": "already a confirmed planet", "toi": "already a TOI", "known_fp": "already a TOI false positive",
+             "known_pc": "already a candidate elsewhere (CTOI / published list)", "known_eb": "catalogued eclipsing binary",
+             "contaminated": "neighbour with the same period", "known_binary": "catalogued binary",
+             "known_variable": "catalogued variable", "systematic": "period in an instrumental pile-up"}
+
+
+def ledger(search_job="halo-search-v1", out=None, log=print):
+    """Write the candidate ledger (docs/candidates.md by default): how the candidate list
+    was refined stage by stage, every rejected candidate with the reason, and the shortlist.
+    Generated from jobs/<search_job>/known.parquet and vetting.parquet, so it is always
+    reproducible; re-run after any stage changes (``lmc halo ledger``)."""
+    from pathlib import Path
+
+    from ..version import code_version
+    d = config.DATA_DIR / "jobs" / search_job
+    kn = pd.read_parquet(d / "known.parquet")
+    vt = pd.read_parquet(d / "vetting.parquet") if (d / "vetting.parquet").exists() else pd.DataFrame()
+    full = job_results(search_job, columns=["object_id", "disposition", "snr", "period", "depth", "duration", "rp_rjup", "flags"]
+                       ).drop_duplicates("object_id")
+    n_searched = len(full)
+    c = kn[kn["disposition"] == "candidate"][["object_id", "source_id", "status"]].merge(
+        full[["object_id", "snr", "period", "depth", "duration", "rp_rjup"]], on="object_id", how="left")
+    tests = [t for t in REJECT_ORDER]
+    if len(vt):
+        c = c.merge(vt.drop(columns=["known", "snr", "period", "depth"], errors="ignore"), on="object_id", how="left")
+    for t in tests + ["verdict", "reasons"]:
+        if t not in c:
+            c[t] = None
+    vet_only = [t for t in tests if t != "null"]
+
+    def worst(r, ts):
+        vs = [r[t] for t in ts if isinstance(r[t], str)]
+        return "fail" if "fail" in vs else "warn" if "warn" in vs else ("pass" if vs else None)
+    c["vet_only"] = c.apply(lambda r: worst(r, vet_only), axis=1)
+    c["final"] = c.apply(lambda r: worst(r, tests), axis=1)
+    c["first_fail"] = c.apply(lambda r: next((t for t in tests if r[t] == "fail"), None), axis=1)
+
+    unexplained = c[c["status"].isin(["new", "known_host"])]
+    after_vet = unexplained[unexplained["vet_only"].isin(["pass", "warn"])]
+    after_null = after_vet[after_vet["final"].isin(["pass", "warn"])]
+    nullmeta = ""
+    null_dir = config.DATA_DIR / "jobs" / f"{search_job}-null-invert" / "results"
+    n_null = len(list(null_dir.glob("*.parquet"))) if null_dir.exists() else 0
+    if n_null < n_searched:
+        nullmeta = (f" **The null test is still running ({n_null:,} of {n_searched:,} stars):** its verdicts "
+                    "rest on part of the sample and will change when it finishes.")
+
+    L = []
+    L.append(f"# Candidate ledger: {search_job}\n")
+    L.append("How the candidate list was refined, every candidate that was rejected and why, and what is left. "
+             f"Generated by `lmc halo ledger` from `jobs/{search_job}/known.parquet` and `vetting.parquet` "
+             f"(code {code_version()}, {time.strftime('%Y-%m-%d %H:%M %Z')}); do not edit by hand. Methods: "
+             "[known-objects.md](known-objects.md), [vetting.md](vetting.md). History: [run-log.md](run-log.md)."
+             + nullmeta + "\n")
+    L.append("## The funnel\n")
+    L.append("| Stage | Removed | Left | What removed them |")
+    L.append("|---|---|---|---|")
+    L.append(f"| Search ({n_searched:,} stars) | | {len(c)} | SNR ≥ 9 and passed the search's own vetting (odd/even, secondary, "
+             f"ellipsoidal, duration, size): {int((full['disposition'] == 'likely_eb').sum()):,} likely EBs and "
+             f"{int((full['disposition'] == 'insufficient_events').sum())} with too few transits were set aside before this |")
+    expl = c[~c["status"].isin(["new", "known_host"])]["status"].value_counts()
+    L.append(f"| 1. Known-object check | {len(c) - len(unexplained)} | {len(unexplained)} | "
+             + "; ".join(f"{n} {EXPLAINED.get(k, k)}" for k, n in expl.items()) + " |")
+    if len(vt):
+        ff = unexplained[unexplained["vet_only"] == "fail"]
+        why = ff.apply(lambda r: next(t for t in vet_only if r[t] == "fail"), axis=1).value_counts()
+        L.append(f"| 2. Deep vetting | {len(ff)} | {len(after_vet)} | first failed test: "
+                 + "; ".join(f"{n} {k}" for k, n in why.items()) + " |")
+        L.append(f"| 3. Null test | {len(after_vet) - len(after_null)} | {len(after_null)} | noise produces as many signals "
+                 "at their SNR and period |")
+        L.append(f"| **Shortlist** | | **{len(after_null)}** | {int((after_null['final'] == 'pass').sum())} pass every test, "
+                 f"{int((after_null['final'] == 'warn').sum())} with warnings |")
+    L.append("")
+    if len(vt):
+        L.append("## Shortlist\n")
+        L.append("Candidates that are in no catalogue and failed no test. **None of these is a planet yet**: see "
+                 "[vetting.md](vetting.md#stage-5-what-this-project-cannot-do) for what comes next.\n")
+        L.append(_md_table(after_null.sort_values("snr", ascending=False), detail=True))
+        L.append("\n## Controls: candidates the catalogues had already explained\n")
+        L.append("The deep vetting ran on these too, to check that it catches what it should "
+                 "(contaminated signals should fail the pixel or aperture test; TOIs should not fail).\n")
+        L.append("| Known status | Candidates | Vetting fail | warn | pass | Most common failed test |")
+        L.append("|---|---|---|---|---|---|")
+        for st, g in c[~c["status"].isin(["new", "known_host"])].groupby("status"):
+            ft = g["first_fail"].dropna().value_counts()
+            L.append(f"| {st} | {len(g)} | {int((g['vet_only'] == 'fail').sum())} | {int((g['vet_only'] == 'warn').sum())} | "
+                     f"{int((g['vet_only'] == 'pass').sum())} | {ft.index[0] + f' ({ft.iloc[0]})' if len(ft) else '–'} |")
+        L.append("\nTOIs and known false positives individually:\n")
+        L.append(_md_table(c[c["status"].isin(["toi", "known_fp", "known_pc", "known_planet"])], detail=True))
+    L.append("\n## Rejected candidates\n")
+    L.append("Every candidate removed at some stage, with the reason. Rejected means *not believable as a planet "
+             "on this star with the data we have*, not proven false.\n")
+    rej = c[~c["object_id"].isin(after_null["object_id"])].copy() if len(vt) else c[~c["status"].isin(["new", "known_host"])].copy()
+    rej["stage"] = rej.apply(lambda r: "1. known" if r["status"] not in ("new", "known_host")
+                             else ("2. vetting" if r["vet_only"] == "fail" else "3. null test"), axis=1)
+    rej["reason"] = rej.apply(_reject_reason, axis=1)
+    L.append("| TIC | Gaia DR3 | P (d) | SNR | Depth (ppt) | Stage | Reason |")
+    L.append("|---|---|---|---|---|---|---|")
+    for r in rej.sort_values(["stage", "snr"], ascending=[True, False]).to_dict("records"):
+        L.append(f"| {r['object_id']} | {r['source_id']} | {r['period']:.5f} | {r['snr']:.1f} | {r['depth'] * 1e3:.2f} | "
+                 f"{r['stage']} | {str(r['reason']).replace('|', '/')} |")
+    text = "\n".join(L) + "\n"
+    out = Path(out) if out else Path(__file__).resolve().parents[3] / "docs" / "candidates.md"
+    out.write_text(text)
+    log(f"ledger: {len(c)} candidates, {len(unexplained)} unexplained, "
+        + (f"{len(after_vet)} after vetting, {len(after_null)} after the null test" if len(vt) else "not vetted") + f" -> {out}")
+    return c
+
+
+def _reject_reason(r):
+    if r["status"] not in ("new", "known_host"):
+        return f"{r['status']}: {EXPLAINED.get(r['status'], '')}"
+    reasons = str(r.get("reasons") or "")
+    for part in reasons.split(" | "):
+        if part.startswith(f"{r['first_fail']}:"):
+            return part
+    return r["first_fail"] or reasons
+
+
+def _md_table(df, detail=False):
+    if not len(df):
+        return "_(none)_\n"
+    rows = ["| TIC | Gaia DR3 | Known | P (d) | SNR | Depth (ppt) | Rp (R_J) | Verdict | Warnings and failures |",
+            "|---|---|---|---|---|---|---|---|---|"]
+    for r in df.to_dict("records"):
+        rp = f"{r['rp_rjup']:.2f}" if pd.notna(r.get("rp_rjup")) else "–"
+        rows.append(f"| {r['object_id']} | {r['source_id']} | {r['status']} | {r['period']:.5f} | {r['snr']:.1f} | "
+                    f"{r['depth'] * 1e3:.2f} | {rp} | {r.get('final') or '–'} | {str(r.get('reasons') or '').replace('|', '/')} |")
+    return "\n".join(rows) + "\n"

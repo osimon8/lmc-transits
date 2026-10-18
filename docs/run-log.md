@@ -10,6 +10,80 @@ numbers remain reproducible.
 
 ---
 
+## 2026-10-17 night: null test (running) and deep vetting of halo-search-v1
+
+**Jobs:**
+- `halo-search-v1-null-invert`: the null test, same 20,961 stars and config with
+  inverted light curves; still running at the time of writing.
+- `halo-search-v1-vet-v2`: deep vetting of all 323 candidates; 0 task failures.
+- `halo-search-v1-vet-v1`: cancelled at 85/323 (rules changed, so new id; see below).
+
+Code 3aa8e94 and later. Methods: [vetting.md](vetting.md). The current state of every
+candidate is in the generated ledger, [candidates.md](candidates.md).
+
+**How the list was refined** (unexplained = known status `new` or `known_host`):
+
+| Step | Unexplained candidates | What changed |
+|---|---|---|
+| search | 323 candidates | SNR ≥ 9 and the search's vetting |
+| first known-object check (TOIs, planets, TESS/Gaia EBs, VSX, pile-ups) | 117 | |
+| extended catalogues (CTOIs, published lists, TESS 10k, Gaia orbits, SIMBAD, ASAS-SN, ZTF…) | 114 | one CTOI, one Gaia binary, one ASAS-SN variable |
+| deep vetting, v2 rules | 19 | 95 fail; the pixel test is the most common reason (the dip is on another star) |
+| + far-centroid rule (centroid > 1 px off at > 5σ fails even without a matching Gaia star) | 12 | 7 more off-target signals, e.g. TIC 325741196 (centroid 163″ away), TIC 180568094 (104″) |
+| + null test on the first 8,073 stars | **5** | 7 in SNR/period bins where noise gives as many signals; provisional until the null job finishes |
+
+**Controls** (candidates the catalogues already explained, vetted anyway):
+- **Contaminated:** 20 of 22 fail, 19 of them on the pixel test.
+  - TIC 94043169's source is pinned to the catalogued Gaia/ASAS EB 101″ away, Gaia DR3
+    3040263557636655616, without using the catalogue.
+- **Systematic (pile-up):** 152 of 166 fail on their own evidence, mostly pixels and
+  events.
+- **TOI-324.01 and TOI-6342.01:** warn but don't fail.
+  - TOI-324.01: 1.27× deeper in the large aperture.
+  - TOI-6342.01: V-shaped, RUWE 1.98.
+- **The known false positives:** warn.
+  - TOI-5962.01: G = 14.6 star 10″ away.
+  - TOI-320.01: G = 18.0 star 4″ away, centroid 5″ off.
+
+  Both are too close for TESS to resolve, which is presumably why ground-based follow-up
+  rejected them.
+
+**Rule changes made while looking at the controls** (each applied to every candidate,
+not tuned to one):
+1. **Pixel test, edge of the cutout.** 11-px cutouts cut off TIC 94043169's eclipsing
+   neighbour at 101″, so a fainter star inside the cutout was named instead. Now 15-px
+   cutouts and a 160″ neighbour list, stars just off the edge are allowed, and sectors
+   are combined by each star's χ² gain (a star at the edge drops out of some sectors).
+2. **Pixel test, unresolved stars.** TOI-320.01 "failed" because a star 4″ away fit
+   marginally better. A fifth of a pixel can't be resolved. Now a fail needs the centroid
+   itself displaced ≥ 0.5 px at > 3σ, with a 0.1-px systematic floor.
+3. **Neighbours test.** It warned on every star, because crowded fields always contain
+   something bright enough to mimic a dip. Now it warns only for neighbours within 10″,
+   or when the pixel test couldn't locate the source.
+4. **Pixels vs light curve.** A signal with light-curve SNR ≥ 10 that barely shows in the
+   difference image (< 30% of the expected SNR) now gets a warning.
+5. **Event consistency size threshold.** χ² excess must also be > 20% of the depth to warn
+   (TOI-324.01 at SNR 151 tripped on percent-level scatter).
+6. **Null test and pile-ups.** A period in a pile-up range was a fail; it's now a warning.
+   TOI-324.01's 5.285-day period lies in the 5.25–7.25-day range.
+7. **Far centroid.** A difference-image centroid more than a pixel off at > 5σ fails even
+   when no Gaia star fits better (the source may be off the cutout). Without this, two
+   signals 104″ and 163″ off-target stayed on the shortlist.
+
+Rules 1–5 changed the task code, so `vet-v1` was cancelled and everything rerun as
+`vet-v2`. Rules 6–7 are applied when the report is built (`vet-report`) as well as in the
+task code, so no rerun was needed.
+
+**Shortlist (provisional, 5):**
+- **TIC 241263685:** SNR 71, P = 2.697 d, 2.2% deep, 1.9 R_J. V-shaped, and RUWE 6.7
+  suggests a companion: a grazing EB is likely.
+- **TIC 165795980:** SNR 41, P = 3.984 d, 1.5% deep, 1.65 R_J on a 1.4 R☉ F star.
+  - The difference image is centred on the target in all 4 sectors.
+  - A G = 15.1 star 5″ away could produce the dip with 8% eclipses, which TESS can't
+    rule out.
+  - Slightly deeper in the large QLP aperture (1.24×).
+- **TIC 291807310, TIC 354203422, TIC 1735640:** SNR 9–16, warnings only.
+
 ## 2026-10-17 evening: extended known-object check on halo-search-v1
 
 **Code:** 84894bb and later. **Run:** `lmc halo known`, same config as below. Added

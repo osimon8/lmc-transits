@@ -589,6 +589,20 @@ def pixel_test(tic, ra, dec, gaia_target, neighbours, sector_list, period, t0, d
                     f"{off_err:.0f}\"){note}", **nums), panels
 
 
+def pixel_offset_rule(pv):
+    """A difference-image centroid more than a pixel from the target, at > 5 sigma, means
+    the dip is not on the target, even when no Gaia star in the cutout fits better (the
+    source can be off the cutout's edge, or a star missing from the neighbour list)."""
+    off, err = pv.get("centroid_offset_arcsec"), pv.get("centroid_offset_err_arcsec")
+    if pv["verdict"] != "warn" or off is None or err is None or not (np.isfinite(off) and np.isfinite(err)):
+        return pv
+    if off > PIXEL_ARCSEC and off > 5 * err:
+        pv = dict(pv, verdict="fail", reason=f"difference-image centroid {off:.0f}\" +- {err:.0f}\" from the target: "
+                  "the dip is on another star (none of the Gaia stars in the cutout fits it; the source may be "
+                  "off the cutout's edge)")
+    return pv
+
+
 def pixels_vs_lightcurve(pv, events, snr_lc):
     """A real transit on the target shows up in the difference image with roughly the
     light curve's SNR (scaled to the transits in the sectors used, and somewhat lower: a
@@ -843,7 +857,7 @@ def tess_vet(payload, ctx):
                                  "g": g_t}, nb, order, P, t0, dur, depth, cfg, ctx.cache_dir, ctx.log)
     except Exception as e:
         pv, panels = _verdict("pixels", "n/a", f"pixel analysis failed: {type(e).__name__}: {str(e)[:80]}"), []
-    pv = pixels_vs_lightcurve(pv, events, cand.get("snr"))
+    pv = pixel_offset_rule(pixels_vs_lightcurve(pv, events, cand.get("snr")))
     tests.append(pv)
     tests.append(settle_neighbours(nt, pv))
     if panels:

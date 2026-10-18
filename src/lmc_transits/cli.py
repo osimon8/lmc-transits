@@ -135,6 +135,11 @@ def cmd_halo_vet_report(args):
     vet_report(_coord(args), args.job, args.vet_job, args.null_job)
 
 
+def cmd_halo_ledger(args):
+    from .halo.jobs import ledger
+    ledger(args.job, args.out)
+
+
 def cmd_halo_known(args):
     from .halo.jobs import known_check
     cfg = {k: v for k, v in (("radius_arcsec", args.radius), ("period_tol", args.period_tol)) if v is not None}
@@ -258,6 +263,10 @@ def main(argv=None):
     x.add_argument("--vet-job", help="default <job>-vet-v2")
     x.add_argument("--null-job", help="default <job>-null-invert")
     x.set_defaults(fn=cmd_halo_vet_report)
+    x = hs.add_parser("ledger", help="write docs/candidates.md: the refinement funnel, rejections and shortlist")
+    x.add_argument("--job", default="halo-search-v1", help="search job")
+    x.add_argument("--out", help="default docs/candidates.md")
+    x.set_defaults(fn=cmd_halo_ledger)
     x = hs.add_parser("known", help="known-object check: TOIs, known planets, EBs, variables, neighbours, pile-ups")
     x.add_argument("--job", default="halo-search-v1")
     x.add_argument("--refresh", action="store_true", help="re-download the catalogues")
