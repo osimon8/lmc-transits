@@ -340,13 +340,18 @@ def test_centroid(extras, period, t0, dur, depth):
         for c in ("MOM_CENTR1", "MOM_CENTR2"):
             v = ex[c]
             ok = np.isfinite(v)
+            if ok.sum() < 50:          # (almost) no centroid data in this sector
+                break
             # Remove slow drifts with a running median before comparing.
             from scipy.ndimage import median_filter
             vv = v[ok] - median_filter(v[ok], size=min(len(v[ok]) // 2 * 2 - 1, 361), mode="nearest")
             i, o = inn[ok], out[ok]
+            if i.sum() < 3 or o.sum() < 10:
+                break
             sig = 1.4826 * np.median(np.abs(np.diff(vv))) / np.sqrt(2)
             sh.append((np.mean(vv[i]) - np.mean(vv[o]), sig * np.sqrt(1 / i.sum() + 1 / o.sum())))
-        shifts.append(sh)
+        if len(sh) == 2:
+            shifts.append(sh)
     if not shifts:
         return _verdict("centroid", "n/a", "no SPOC centroids")
     s = np.array(shifts)            # (n_sectors, 2 axes, (value, err))

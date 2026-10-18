@@ -223,6 +223,15 @@ loses nothing.
 
 ## Updating code
 
+**Commit before you walk away.** orion's own worker runs from the working tree. With
+uncommitted edits, its code version is "dirty" and no longer matches the coordinator's
+(computed when the coordinator started). It then drains itself to update, again and
+again, and stops taking tasks until the change is committed and the coordinator
+restarted. Other workers are unaffected. This stalled orion for a while on 2026-10-18.
+
+### How updates reach workers
+
+
 1. Change code on orion; run `.venv/bin/pytest`; commit.
 2. `systemctl --user restart lmc-coordinator`. It now serves the new version (a
    wheel is built per version, under `cluster/dist/`).
