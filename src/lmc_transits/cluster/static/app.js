@@ -305,7 +305,7 @@ function vetPane(r) {
 }
 
 const KNOWN_HELP = {
-  new: "No catalogue explains this signal. It still needs the remaining vetting steps (docs/known-objects.md).",
+  new: "No catalogue explains this signal. See the Vetting tab for the deep-vetting tests (docs/vetting.md).",
   known_planet: "This star hosts a confirmed planet at this period: a recovery, which validates the pipeline.",
   toi: "Already a TESS Object of Interest at this period, still under follow-up.",
   known_fp: "Already a TOI at this period, and TFOP dispositioned it a false positive / false alarm.",

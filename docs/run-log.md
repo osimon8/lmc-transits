@@ -70,18 +70,25 @@ not tuned to one):
    when no Gaia star fits better (the source may be off the cutout). Without this, two
    signals 104″ and 163″ off-target stayed on the shortlist.
 
+8. **Pixels pointing at a close neighbour.** In TIC 165795980, the best shortlisted
+   candidate, the difference image prefers a G = 15.1 star 4.6″ away (Δχ² 156), and the
+   centroid sits 4.7″ ± 1.3″ off the target, right on that star. The "unresolved" rule
+   (2) had passed it silently. It's now a warning: TESS can't separate the two, but the
+   data lean toward the neighbour.
+
 Rules 1–5 changed the task code, so `vet-v1` was cancelled and everything rerun as
-`vet-v2`. Rules 6–7 are applied when the report is built (`vet-report`) as well as in the
+`vet-v2`. Rules 6–8 are applied when the report is built (`vet-report`) as well as in the
 task code, so no rerun was needed.
 
 **Shortlist (provisional, 5):**
 - **TIC 241263685:** SNR 71, P = 2.697 d, 2.2% deep, 1.9 R_J. V-shaped, and RUWE 6.7
   suggests a companion: a grazing EB is likely.
 - **TIC 165795980:** SNR 41, P = 3.984 d, 1.5% deep, 1.65 R_J on a 1.4 R☉ F star.
-  - The difference image is centred on the target in all 4 sectors.
-  - A G = 15.1 star 5″ away could produce the dip with 8% eclipses, which TESS can't
-    rule out.
-  - Slightly deeper in the large QLP aperture (1.24×).
+  - The difference image is compact and within 5″ of the target in all 4 sectors, but
+    it leans toward a G = 15.1 star 4.6″ away (rule 8).
+  - That star could produce the dip with 8% eclipses, and the dip is slightly deeper in
+    the large QLP aperture (1.24×).
+  - Most likely a blended EB on the neighbour. Ground-based photometry would settle it.
 - **TIC 291807310, TIC 354203422, TIC 1735640:** SNR 9–16, warnings only.
 
 ## 2026-10-17 evening: extended known-object check on halo-search-v1

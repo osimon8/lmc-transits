@@ -123,3 +123,10 @@ def test_far_centroid_fails_even_without_a_better_gaia_star():
     assert vet.pixel_offset_rule(pv)["verdict"] == "fail"
     assert vet.pixel_offset_rule(dict(pv, centroid_offset_arcsec=15.0))["verdict"] == "warn"     # under a pixel
     assert vet.pixel_offset_rule(dict(pv, centroid_offset_err_arcsec=40.0))["verdict"] == "warn"  # not significant
+
+
+def test_pixels_pointing_at_a_close_neighbour_warn():
+    pv = {"test": "pixels", "verdict": "pass", "reason": "x", "centroid_offset_arcsec": 4.7, "centroid_offset_err_arcsec": 1.2,
+          "best_is_target": False, "dchi2_target_minus_best": 156.0, "best_source": "9", "best_sep_arcsec": 4.6, "best_g": 15.1}
+    assert vet.pixel_offset_rule(pv)["verdict"] == "warn"
+    assert vet.pixel_offset_rule(dict(pv, dchi2_target_minus_best=5.0))["verdict"] == "pass"

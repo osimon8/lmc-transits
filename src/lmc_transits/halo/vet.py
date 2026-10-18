@@ -594,7 +594,17 @@ def pixel_offset_rule(pv):
     the dip is not on the target, even when no Gaia star in the cutout fits better (the
     source can be off the cutout's edge, or a star missing from the neighbour list)."""
     off, err = pv.get("centroid_offset_arcsec"), pv.get("centroid_offset_err_arcsec")
-    if pv["verdict"] != "warn" or off is None or err is None or not (np.isfinite(off) and np.isfinite(err)):
+    if off is None or err is None or not (np.isfinite(off) and np.isfinite(err)):
+        return pv
+    # A neighbour closer than half a pixel can't be *excluded*, but the data can still point
+    # at it: the PSF fit prefers it clearly and the centroid has moved off the target.
+    if (pv["verdict"] == "pass" and not pv.get("best_is_target", True) and (pv.get("dchi2_target_minus_best") or 0) > 25
+            and off > 3 * err):
+        return dict(pv, verdict="warn", reason=f"the difference image points at Gaia DR3 {pv.get('best_source')} "
+                    f"({pv.get('best_sep_arcsec', 0):.0f}\" away, G={pv.get('best_g') or float('nan'):.1f}) rather than the target: "
+                    f"centroid {off:.1f}\" +- {err:.1f}\" off, dchi2 {pv['dchi2_target_minus_best']:.0f}. Too close for TESS to "
+                    "be sure; ground-based photometry can tell")
+    if pv["verdict"] != "warn":
         return pv
     if off > PIXEL_ARCSEC and off > 5 * err:
         pv = dict(pv, verdict="fail", reason=f"difference-image centroid {off:.0f}\" +- {err:.0f}\" from the target: "
