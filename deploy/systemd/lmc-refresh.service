@@ -1,0 +1,13 @@
+# New TESS data: `lmc halo refresh` (see src/lmc_transits/halo/refresh.py). Started by
+# lmc-refresh.timer; runs the released code, like the coordinator.
+#   cp deploy/systemd/lmc-refresh.* ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now lmc-refresh.timer
+[Unit]
+Description=lmc-transits: search halo stars with new TESS sectors
+After=lmc-coordinator.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=6h
+WorkingDirectory=%h/.local/share/lmc-transits/coordinator/current/tree
+ExecStart=%h/.local/share/lmc-transits/coordinator/current/venv/bin/lmc --coordinator http://127.0.0.1:8770 halo refresh

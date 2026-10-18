@@ -60,11 +60,13 @@ def search_targets(inventory_job):
 
 
 def submit_search(coord, inventory_job="halo-inventory-v2", job_id="halo-search-v1", search_config=None,
-                  prefers_gpu=True, description="BLS search of halo stars in TESS", log=print):
+                  prefers_gpu=True, description="BLS search of halo stars in TESS", log=print, tics=None):
     m = search_targets(inventory_job)
     if m.empty:
         log("no inventory results yet")
         return None
+    if tics is not None:
+        m = m[m["tic"].isin(set(int(t) for t in tics))]
     cfg = {"window_days": 0.75, "bin_minutes": 10.0, "pmin": 0.5, "pmax": 20.0, "snr_min": 9.0,
            "backend": "auto", **(search_config or {})}
     total = added = 0

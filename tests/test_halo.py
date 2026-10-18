@@ -150,3 +150,14 @@ def test_single_event_search_quiet_star():
     rng = np.random.default_rng(4)
     row, _, _ = search_single(2, _sectors(rng), {"rad": 1.0}, TessSearchConfig(mode="single", window_days=1.5))
     assert row["disposition"] == "noise", row
+
+
+def test_refresh_new_sectors(monkeypatch):
+    import json as _json
+    import pandas as _pd
+    from lmc_transits.halo import refresh
+    inv = {"old": _pd.DataFrame({"tic": [1, 2], "sectors": [_json.dumps([{"sector": 5}]), _json.dumps([{"sector": 7}])]}),
+           "new": _pd.DataFrame({"tic": [1, 2, 3], "sectors": [_json.dumps([{"sector": 5}, {"sector": 92}]),
+                                                              _json.dumps([{"sector": 7}]), _json.dumps([{"sector": 92}])]})}
+    monkeypatch.setattr(refresh, "job_results", lambda job, columns=None: inv[job])
+    assert refresh.new_sectors("old", "new") == {1: [92], 3: [92]}

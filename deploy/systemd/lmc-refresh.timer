@@ -1,0 +1,12 @@
+# Daily check; the refresh itself starts a new inventory at most every 6 days and only
+# submits a search once that inventory has finished.
+[Unit]
+Description=lmc-transits: daily check for new TESS sectors
+
+[Timer]
+OnCalendar=*-*-* 09:30
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

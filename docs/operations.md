@@ -297,6 +297,27 @@ command. Details in [cluster.md](cluster.md#picking-up-after-an-interruption). I
 re-run `lmc halo run` (it skips finished work); workers and the coordinator restart
 themselves under systemd.
 
+## New TESS data (weekly refresh)
+
+`lmc-refresh.timer` runs `lmc halo refresh` daily at 09:30 (`src/lmc_transits/halo/refresh.py`).
+Each run advances a small state machine (`<data>/jobs/refresh_state.json`):
+1. at most every 6 days, it submits a fresh light-curve inventory, `halo-inventory-r<date>`;
+2. once that's done, it finds the stars that gained TESS sectors since the previous
+   inventory and searches only those, with all their data, as `halo-search-v2-r<date>`
+   (the v2 config);
+3. once that search is done, it runs the known-object check and submits deep vetting
+   (`<search>-vet`).
+
+Alerts announce the finished jobs and any candidate that survives. `lmc halo refresh
+--force` starts a new inventory now.
+
+```bash
+cp deploy/systemd/lmc-refresh.* ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now lmc-refresh.timer
+systemctl --user list-timers lmc-refresh.timer       # next run
+journalctl --user -u lmc-refresh -n 50               # what the last run did
+```
+
 ## Alerts
 
 The coordinator can tell you when:
