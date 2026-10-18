@@ -1,4 +1,9 @@
-# Data sources for an LMC transit search
+# Data sources
+
+The first part is about the LMC (Track B); [the second part](#track-a-datasets-for-the-halo-star-search)
+covers the halo-star search (Track A).
+
+## Track B: an LMC transit search
 
 Candidate datasets that could feed the pipeline, and what each is good for.
 
@@ -189,3 +194,53 @@ shallow), Kepler / K2 (never pointed there).
 4. MACHO: first real full-cadence search.
 5. Rubin RSP: once the account is approved and enough epochs exist.
 6. Gaia DR4 / SMASH / VMC: star properties and vetting.
+
+---
+
+# Track A: datasets for the halo-star search
+
+Added 2026-10-17. Everything above is about the LMC (Track B). Track A's targets are bright
+(G ≈ 10–14) nearby halo stars, which many more surveys can see. These datasets fall into
+two groups: ones that **check** candidates we already have, and ones that could **find**
+new candidates.
+
+## Checking candidates
+
+The weakest point of a TESS candidate is blending: TESS pixels are 21″, so a faint
+eclipsing binary a few arcseconds away looks the same as a planet on the target. Our
+pixel tests resolve neighbours down to ~10″ ([vetting.md](vetting.md)); closer than that
+needs sharper data.
+
+| Dataset | What it adds | Coverage | Access | Status |
+|---|---|---|---|---|
+| **ZTF** light curves (IRSA; DR24 of 2026-01-22) | 1″ pixels, ~2″ seeing, ~2-day cadence since 2018, ~1% precision at r ≈ 14–17. Folding the target's and each neighbour's light curve at our ephemeris shows *which star dips*: a ground-based neighbour check like the one TFOP does, for free. | dec > −31° | public API, no account | **in use**: the `ztf` vetting test, `lmc halo ztf` |
+| **ATLAS** forced photometry | the same idea for the whole sky, including the south: 1.86″ pixels, every ~2 days since 2015–17, c and o bands | all sky | free account at fallingstar-data.com; forced-photometry server and API | needs an account (yours to create) |
+| **TGLC** (TESS-Gaia Light Curves, Han & Brandt 2023) | TESS full-frame light curves made by PSF fitting with Gaia DR3 stars as priors, so neighbours' light is modelled and subtracted. A dip that vanishes in TGLC but is present in QLP comes from a neighbour. | all TESS sectors, stars to T = 16 | MAST HLSP and AWS open data, no account | next to add |
+| **Gaia DR4** (planned 2 December 2026) | epoch photometry, epoch radial velocities and epoch astrometry, from 5.5 years of data. Epoch RVs reveal spectroscopic binaries at our period directly; epoch photometry can catch deep eclipses; astrometric orbits reveal massive companions. Also the first large list of astrometric exoplanet candidates. | all sky | Gaia archive | wait for the release |
+| **APOGEE DR17, LAMOST, GALAH DR4** | multi-epoch spectroscopic RVs (an RV scatter of km/s means a stellar companion → EB). Also detailed chemistry, which is the way to show a host was born in an accreted dwarf galaxy. | APOGEE both hemispheres; LAMOST north; GALAH south | public catalogues (VizieR / survey sites) | worth adding as a known-object/vetting input |
+| **SuperWASP** (NASA Exoplanet Archive) and **KELT** | long baselines from the 2000s–2010s for bright stars. They refine periods and check that a signal persists over a decade. Coarse pixels (14″ and 23″), so no help with blends. | most of the sky, V ≈ 8–15 | archive bulk downloads (SuperWASP > 20 TB in total, so fetch only our stars) | optional |
+| **Legacy Survey / Pan-STARRS / DECaPS imaging** | arcsecond imaging to see what's within a few arcseconds of the target; colours of close neighbours | all sky between them | cutout services (the dashboard's Real sky tab uses DSS2; switch surveys there) | manual use now |
+
+## Finding new candidates
+
+| Idea | Why | What it takes |
+|---|---|---|
+| **Expand the target list beyond Gaia RVS stars** | The current selection needs a Gaia radial velocity, which limits it to G ≲ 14 and ~30,000 halo stars. Halo dwarfs can also be selected from proper motions (reduced proper motion) plus Gaia XP metallicities (Andrae et al. 2023: [M/H] for 175M stars). That reaches several times more metal-poor halo dwarfs, down to G ≈ 16. | a new target query and classification, without full 3D velocities, so the halo/accreted tagging is statistical. Light curves from TGLC, since QLP stops at T ≈ 13.5. Probably the single biggest gain. |
+| **New TESS sectors** | TESS keeps observing (a new sector roughly every 27 days). More sectors mean more transits per star, higher SNR, and longer periods become searchable. | re-run the inventory as a new job version; already idempotent |
+| **Longer periods** | the search stops at 20 days (and at baseline/3 per star). Stars near the ecliptic poles have up to years of TESS data. | a search-config change for multi-sector stars; the null test then needs redoing for that range |
+| **K2** | halo stars that fell in the K2 ecliptic fields have 80-day light curves with much better precision than TESS for faint stars | a K2 inventory (EVEREST / K2SFF HLSPs at MAST) for our targets |
+| **Gaia DR4 epoch photometry** | a direct transit search, as Gaia DR3 did for 214 stars | sparse cadence, so only deep, short-period transits; after December 2026 |
+| **Rubin LSST** | Track B and fainter halo stars | data rights (application pending) |
+| **PLATO** (launch planned around the end of 2026) | high-precision, long-baseline photometry of bright stars | data years away |
+
+## Recommended order
+
+1. ZTF neighbour check (done) and **ATLAS** for southern candidates. ATLAS needs a free
+   account, which you would create.
+2. **TGLC** light curves of every candidate: a second, deblended photometric pipeline.
+3. **Spectroscopic RVs and chemistry** cross-match (APOGEE / LAMOST / GALAH) in the
+   known-object check.
+4. **Expanded target list** (XP metallicities + proper motions) searched with TGLC light
+   curves: the big new search, using the cluster.
+5. **Gaia DR4** on release (2 December 2026): epoch RVs and photometry for every
+   candidate, and the astrometric planet list in the known-object check.

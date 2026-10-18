@@ -20,6 +20,7 @@ before, so each runs on what survived the previous one.
 ```bash
 lmc halo null          # stage 3: submits the inverted-light-curve twin of halo-search-v1
 lmc halo vet           # stage 4: one tess_vet task per candidate (needs `lmc halo known` first)
+lmc halo ztf           # stage 4: ground-based check with ZTF light curves (coordinator host, cached)
 lmc halo vet-report    # combines 3 + 4 into a verdict per candidate -> dashboard "Vetting"
 ```
 
@@ -92,14 +93,16 @@ The candidate's overall verdict combines all the tests:
 | **pixels** | TESScut 15 × 15-pixel cutouts of the full-frame images for the 4 sectors with the most transits. Builds a difference image (out-of-transit minus in-transit, averaged over transits), which shows the star that actually dims. Fits a PSF at the target and at every Gaia DR3 star around it (including stars just off the cutout edge), after calibrating the cutout's coordinates and PSF width on the direct image. Also fits a free centroid. Stars whose implied eclipse would be deeper than 100% are excluded. Sectors are combined by each star's total χ² improvement over the target. | centroid displaced ≥ 0.5 px (10″) at > 3σ (0.1-px systematic floor), *and* a Gaia star ≥ 10″ from the target fits better by Δχ² > 9; or centroid displaced > 1 px at > 5σ whether or not a Gaia star fits (the source can be off the cutout's edge) | centroid displaced ≥ 0.25 px at > 3σ; a star < 10″ away fits clearly better (Δχ² > 25) and the centroid has moved off the target at > 3σ; or the dip barely shows in the pixels (difference-image SNR < 30% of what the light curve implies, when that is ≥ 10) |
 | **neighbours** | For each Gaia star within 126″ (6 pixels): how deep its eclipses would need to be to produce our dip, given its brightness and how much of its light reaches the aperture (eclipses up to 50% deep count as plausible). Settled together with the pixel test. | | a neighbour within 10″ (unresolvable by TESS) could do it; or a farther one could and the pixel test couldn't locate the source |
 | **gaia_rv** | Gaia DR3 for the target: RUWE (> 1.4 suggests an unresolved companion) and RV variability. Gives an approximate upper limit on a companion's mass from the scatter of the RV epochs. | RVs vary (p < 0.01, renormalised GoF > 4, ≥ 10 epochs: a spectroscopic binary) | RUWE > 1.4 |
+| **ztf** | Ground-based check with ZTF (1″ pixels, ~2″ seeing, 2018 onwards; `halo/ground.py`, run by `lmc halo ztf` before `vet-report`). Folds the ZTF light curves of the target and of every Gaia neighbour within 30″ (up to 5 mag fainter) at our ephemeris. The period and phase are refined on a small grid, since the TESS ephemeris is extrapolated over years. A neighbour that dips by about the depth it would need to mimic the signal, while the target doesn't, is a neighbour EB. Only north of dec −31°; saturates above r ≈ 12.5. Much better at convicting a neighbour than at confirming a shallow transit on the target. | a neighbour dips (SNR ≥ 4 at the TESS ephemeris, or ≥ 6 refined) and the target doesn't | dips on both the target and a neighbour |
 | **null** | Stage 3, applied to this candidate (added by `vet-report`) | see above | see above |
 
 ### What each test can and cannot see
 
 - **Resolution.** TESS pixels are 21″. The pixel and centroid tests can tell the target
   apart from a star ≳ 10″ away. They *cannot* separate stars within ~10″, or a companion
-  that Gaia doesn't resolve (≲ 1″). Such stars are listed by the neighbours test. Only
-  ground-based photometry with arcsecond seeing can clear them.
+  that Gaia doesn't resolve (≲ 1″). Such stars are listed by the neighbours test. The
+  ZTF test covers the 2–10″ range in the northern sky. Anything else needs dedicated
+  ground-based photometry.
 - **Faint candidates.** A shallow dip gives a faint difference image. Below SNR 4 the
   pixel test reports n/a, not pass. If the light curve's SNR says the dip *should* be
   visible and it isn't, that's a warning: the dip isn't where the light curve puts it.

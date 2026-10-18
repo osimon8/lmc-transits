@@ -19,7 +19,8 @@ Start with the project [README](../README.md). Then:
   the LMC itself turned out to be out of reach.
 - [targets.md](targets.md): other targets and future data (Sagittarius dwarf,
   ω Cen, accreted halo, Roman, PLATO, Gaia DR4).
-- [data-sources.md](data-sources.md): survey of usable datasets.
+- [data-sources.md](data-sources.md): survey of usable datasets, for the LMC (Track B) and
+  for checking and extending the halo-star search (Track A).
 
 **What happened**
 - [candidates.md](candidates.md): the candidate ledger, generated from the data by
