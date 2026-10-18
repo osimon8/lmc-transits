@@ -329,6 +329,26 @@ function vetPane(r) {
     <table><thead><tr><th>Test</th><th>Verdict</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table>${imgs}`;
 }
 
+// ---------------------------------------------------------------- follow-up plan
+async function followupPane(el, r) {
+  el.innerHTML = '<div class="muted">loading…</div>';
+  let p;
+  try { p = await api(`/api/followup/${encodeURIComponent(r.job_id)}/${encodeURIComponent(r.object_id)}.json`); }
+  catch { el.innerHTML = `<div class="empty">No follow-up plan for this candidate yet. Plans are made for candidates that survive vetting: <span class="mono">lmc halo followup --job ${esc(r.job_id)} --tics ${esc(r.object_id)}</span>. How to use one: <a href="#/guide/followup">followup.md</a>.</div>`; return; }
+  const e = p.ephemeris;
+  const fmt = (x) => (typeof x === "number" ? (Math.abs(x) < 1e-3 && x !== 0 ? x.toExponential(2) : String(x)) : esc(String(x ?? "–")));
+  const ctoi = Object.entries(p.ctoi).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="mono">${fmt(v)}</td></tr>`).join("");
+  el.innerHTML = `<div class="info">What to observe, when, from where, and with what, to confirm or rule out this candidate. How to request it: <a href="#/guide/followup">followup.md</a>.</div>
+    <p><b>Ephemeris</b>: P = <span class="mono">${e.period.toFixed(6)} ± ${e.sigma_period.toPrecision(2)}</span> d, mid-transit <span class="mono">${e.t_ref_bjd.toFixed(5)}</span> BJD_TDB ± ${(e.sigma_t_ref * 1440).toFixed(1)} min (${e.n_transits_timed} transits timed); depth ${Math.round(e.depth_ppm)} ppm; duration ${e.duration_h.toFixed(2)} h.</p>
+    <h3>What to ask for</h3><ol>${p.recommendations.map((x) => `<li><b>${esc(x.type)}</b>: ${esc(x.why)}.<div class="muted">${esc(x.feasibility)}</div>
+      ${x.neighbours_to_check && x.neighbours_to_check.length ? `<div class="muted" style="font-size:12px">Check for eclipses: ${x.neighbours_to_check.slice(0, 8).map((n) => `${esc(n.sep_arcsec)}″ G=${esc(n.g)} (needs ${(100 * n.eclipse_depth_needed).toFixed(1)}%)`).join(" · ")}</div>` : ""}</li>`).join("")}</ol>
+    <h3>Next observable transits</h3>${p.observable.length ? `<table><thead><tr><th>Mid-transit (UTC)</th><th>±</th><th>Site</th><th>Lowest alt.</th></tr></thead><tbody>
+      ${p.observable.slice(0, 15).map((o) => `<tr><td class="mono">${esc(o.utc)}</td><td>${Math.round(o.sigma_min)} min</td><td>${esc(o.site)}</td><td>${Math.round(o.min_alt)}°</td></tr>`).join("")}</tbody></table>` : '<div class="empty">No transit fully observable from the listed sites in the next year (add your own site in ~/.config/lmc-transits/sites.json).</div>'}
+    <h3>CTOI fields</h3><table><tbody>${ctoi}</tbody></table>
+    ${p.finding_chart ? `<h3>Finding chart</h3><img src="/api/followup/${encodeURIComponent(r.job_id)}/${encodeURIComponent(p.finding_chart)}" alt="finding chart">` : ""}
+    <p class="muted">Plan made ${new Date(p.made * 1000).toLocaleString()}.</p>`;
+}
+
 // ---------------------------------------------------------------- human review
 const REVIEW_LABEL = { pc: "planet candidate", fp: "likely false positive", unsure: "unsure" };
 const REVIEW_CHECKS = [
@@ -413,6 +433,7 @@ function showResult(r) {
       <button data-t="known">Known objects${kd.matches ? ` (${kd.matches.length})` : ""}</button>
       <button data-t="vet">Vetting${r.vet ? ` (${esc(r.vet)})` : ""}</button>
       <button data-t="review">Review${r.review ? ` (${esc(REVIEW_LABEL[r.review] || r.review)})` : ""}</button>
+      <button data-t="followup">Follow-up</button>
       <button data-t="details">Details</button>
     </div>
     <div id="dpane"></div>`;
@@ -422,6 +443,7 @@ function showResult(r) {
     details: (el) => { el.innerHTML = `<div class="kv">${kv}</div>`; },
     vet: (el) => { el.innerHTML = vetPane(r); },
     review: (el) => reviewPane(el, r),
+    followup: (el) => followupPane(el, r),
     known: (el) => { el.innerHTML = `${matchTable(kd.matches)}<p class="muted" style="font-size:12px">Neighbour rows are listed only when their period matches ours (ratio n:m within 0.3%). Catalogues and rules: docs/known-objects.md.</p>`; },
     sky: (el) => drawerSky(el, r.job_id, sid, "globe"),
     orbit: (el) => drawerSky(el, r.job_id, sid, "galaxy"),

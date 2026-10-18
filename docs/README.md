@@ -25,6 +25,14 @@ Start with the project [README](../README.md). Then:
 - [data-sources.md](data-sources.md): survey of usable datasets, for the LMC (Track B) and
   for checking and extending the halo-star search (Track A).
 
+**Follow-up**
+- [followup.md](followup.md): turning a strong candidate into a confirmed (or ruled-out)
+  planet. When it's ready, what observations to ask for, and how: CTOI submission, TFOP,
+  amateur observing, remote telescopes, professional help.
+- [followup-plan.md](followup-plan.md): generated per-candidate plans (`lmc halo
+  followup`). Refined ephemeris, next observable transits per site, recommended
+  observations with feasibility, CTOI fields, finding charts.
+
 **What happened**
 - [candidates.md](candidates.md): the candidate ledger, generated from the data by
   `lmc halo ledger`. The funnel from search to shortlist, every rejected candidate with

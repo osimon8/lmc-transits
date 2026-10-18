@@ -199,8 +199,9 @@ def vet_payloads(search_job="halo-search-v1", inventory_job="halo-inventory-v2",
     for r in c.to_dict("records"):
         tic, sid = int(r["object_id"]), int(r["source_id"])
         inv = m.loc[tic]
-        star = {"tic": tic, "source_id": str(sid), "sectors": json.loads(inv["sectors"])}
-        for k in ("rad", "mass", "contratio", "Tmag"):
+        star = {"tic": tic, "source_id": str(sid), "sectors": json.loads(inv["sectors"]),
+                "population": inv.get("population") if isinstance(inv.get("population"), str) else None}
+        for k in ("rad", "mass", "contratio", "Tmag", "Teff"):
             v = inv.get(k)
             if v is not None and pd.notna(v):
                 star[k] = float(v)

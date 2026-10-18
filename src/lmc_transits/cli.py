@@ -163,6 +163,19 @@ def cmd_halo_inject(args):
         submit_inject(_coord(args), args.job, stars_per_population=args.stars, planets_per_star=args.planets)
 
 
+def cmd_halo_followup(args):
+    from .halo import followup
+    if args.tics:
+        tics = [int(x) for x in args.tics.split(",")]
+    else:
+        import pandas as pd
+        from . import config
+        led = config.DATA_DIR / "jobs" / args.job / "vetting.parquet"
+        v = pd.read_parquet(led)
+        tics = v[v["known"].isin(["new", "known_host"]) & v["verdict"].isin(["pass", "warn"])]["object_id"].astype(int).tolist()
+    followup.plan(tics, args.job, days=args.days)
+
+
 def cmd_halo_regress(args):
     from .halo.regress import run
     sys.exit(0 if run() else 1)
@@ -348,6 +361,11 @@ def main(argv=None):
     x.add_argument("--planets", type=int, default=4, help="synthetic planets per star")
     x.add_argument("--report", action="store_true")
     x.set_defaults(fn=cmd_halo_inject)
+    x = hs.add_parser("followup", help="follow-up plan: refined ephemeris, transit predictions, observability, what to request, CTOI sheet")
+    x.add_argument("--job", default="halo-search-v2")
+    x.add_argument("--tics", help="comma-separated TICs (default: the job's shortlist)")
+    x.add_argument("--days", type=int, default=365)
+    x.set_defaults(fn=cmd_halo_followup)
     x = hs.add_parser("regress", help="vetting regression suite (tests/golden/vet_cases.json); exit 1 if an outcome changed")
     x.set_defaults(fn=cmd_halo_regress)
     x = hs.add_parser("inject-vet", help="injection-recovery of the vetting: synthetic planets through every test; --report")

@@ -404,6 +404,20 @@ def _routes(app):
             out[f"{k.split('.')[0]}_updated"] = f.stat().st_mtime if f.exists() else None
         return out
 
+    @app.get("/api/followup/{job_id}")
+    def followup_list(job_id: str):
+        d = _job_dir(job_id) / "followup"
+        return {"plans": [json.loads(f.read_text()) for f in sorted(d.glob("*.json"))] if d.exists() else []}
+
+    @app.get("/api/followup/{job_id}/{name}")
+    def followup_file(job_id: str, name: str):
+        if not SAFE.match(name):
+            raise HTTPException(400, "bad name")
+        p = _job_dir(job_id) / "followup" / name
+        if not p.exists():
+            raise HTTPException(404, "no follow-up plan")
+        return FileResponse(p)
+
     @app.get("/api/guide")
     def docs_index():
         return {"docs": sorted(p.stem for p in DOCS.glob("*.md"))}
