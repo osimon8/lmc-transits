@@ -184,9 +184,9 @@ def cmd_halo_regress(args):
 def cmd_halo_injectvet(args):
     from .halo import injectvet
     if args.report:
-        injectvet.report(_coord(args))
+        injectvet.report(_coord(args), job_id=args.job)
     else:
-        injectvet.submit(_coord(args), n=args.n)
+        injectvet.submit(_coord(args), job_id=args.job, n=args.n)
 
 
 def cmd_halo_calibrate(args):
@@ -373,6 +373,7 @@ def main(argv=None):
     x.set_defaults(fn=cmd_halo_regress)
     x = hs.add_parser("inject-vet", help="injection-recovery of the vetting: synthetic planets through every test; --report")
     x.add_argument("--n", type=int, default=300)
+    x.add_argument("--job", default="inject-vet-v1", help="job id (same seed: the same synthetic planets)")
     x.add_argument("--report", action="store_true")
     x.set_defaults(fn=cmd_halo_injectvet)
     x = hs.add_parser("calibrate", help="run search + vetting on TOIs with known answers (re-run after the inventory); --report")
