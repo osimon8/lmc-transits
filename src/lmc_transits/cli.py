@@ -120,6 +120,11 @@ def cmd_halo_run(args):
     print("done; see the dashboard Results page, or `lmc halo collect`")
 
 
+def cmd_halo_null(args):
+    from .halo.jobs import submit_null
+    submit_null(_coord(args), args.real_job, args.job, args.mode, args.inventory_job)
+
+
 def cmd_halo_known(args):
     from .halo.jobs import known_check
     cfg = {k: v for k, v in (("radius_arcsec", args.radius), ("period_tol", args.period_tol)) if v is not None}
@@ -227,6 +232,12 @@ def main(argv=None):
     x.add_argument("--job", default="halo-search-v1")
     x.add_argument("--batch", type=int, default=200)
     x.set_defaults(fn=cmd_halo_run)
+    x = hs.add_parser("null", help="submit the null-test twin of a search job (inverted light curves)")
+    x.add_argument("--real-job", default="halo-search-v1")
+    x.add_argument("--job", help="default <real-job>-null-<mode>")
+    x.add_argument("--mode", choices=["invert"], default="invert")
+    x.add_argument("--inventory-job", default="halo-inventory-v2")
+    x.set_defaults(fn=cmd_halo_null)
     x = hs.add_parser("known", help="known-object check: TOIs, known planets, EBs, variables, neighbours, pile-ups")
     x.add_argument("--job", default="halo-search-v1")
     x.add_argument("--refresh", action="store_true", help="re-download the catalogues")

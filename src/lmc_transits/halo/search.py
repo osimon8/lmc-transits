@@ -38,6 +38,9 @@ class TessSearchConfig:
     backend: str = "cpu"
     snr_min: float = 9.0            # higher than Rubin's 8: TESS has more red noise
     plot_snr_min: float = 9.0       # make diagnostic plots for anything above this
+    # Null test: "invert" searches 2 - flux (dips become bumps, bumps become dips), so every
+    # "detection" is noise or systematics with the same statistics as the real search.
+    null: str = ""
     vet: dict = field(default_factory=dict)
 
     @classmethod
@@ -111,9 +114,19 @@ def pipeline_config(cfg: TessSearchConfig, df):
         vet=vet, min_points=200)
 
 
+def null_transform(sectors, mode):
+    """Sector list transformed for a null test (see TessSearchConfig.null)."""
+    if not mode:
+        return sectors
+    if mode == "invert":
+        # Fluxes are relative (median 1), so 2 - f mirrors each sector about its median.
+        return [(sector, t, 2.0 - f, e, exptime) for sector, t, f, e, exptime in sectors]
+    raise ValueError(f"unknown null mode {mode!r}")
+
+
 def search(tic, sectors, star, cfg: TessSearchConfig):
     """Search one star. Returns (row dict, PreparedLC or None, BLSResult or None)."""
-    df = build_frame(tic, sectors, cfg)
+    df = build_frame(tic, null_transform(sectors, cfg.null), cfg)
     if df is None:
         return {"object_id": int(tic), "disposition": "noise", "flags": "no_usable_data"}, None, None
     pcfg = pipeline_config(cfg, df)

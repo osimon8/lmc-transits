@@ -28,6 +28,13 @@ def test_tess_search_recovers_injected_transit():
     assert row["depth"] == pytest.approx(2e-3, rel=0.25)
 
 
+def test_null_invert_turns_a_transit_into_a_bump():
+    rng = np.random.default_rng(1)
+    secs = inject_box(_sectors(rng), period=3.217, t0=1501.3, depth=2e-3, duration=0.11)
+    row, _, _ = search(123, secs, {"rad": 0.9, "mass": 0.85}, TessSearchConfig(snr_min=9, null="invert"))
+    assert row["disposition"] == "noise" and row["snr"] < 9
+
+
 def test_tess_search_quiet_star_is_noise():
     rng = np.random.default_rng(2)
     row, _, _ = search(124, _sectors(rng), {"rad": 0.9, "mass": 0.85}, TessSearchConfig(snr_min=9))

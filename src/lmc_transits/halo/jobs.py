@@ -60,7 +60,7 @@ def search_targets(inventory_job):
 
 
 def submit_search(coord, inventory_job="halo-inventory-v2", job_id="halo-search-v1", search_config=None,
-                  prefers_gpu=True, log=print):
+                  prefers_gpu=True, description="BLS search of halo stars in TESS", log=print):
     m = search_targets(inventory_job)
     if m.empty:
         log("no inventory results yet")
@@ -82,12 +82,22 @@ def submit_search(coord, inventory_job="halo-inventory-v2", job_id="halo-search-
             payloads.append({"stars": [star]})
         if not payloads:
             continue
-        res = coord.submit(job_id, "tess_search", payloads, description="BLS search of halo stars in TESS",
+        res = coord.submit(job_id, "tess_search", payloads, description=description,
                            config=cfg, priority=prio, prefers_gpu=prefers_gpu, max_attempts=4)
         total += res["submitted"]
         added += res["added"]
         log(f"{job_id}: {pop}: {res['submitted']} stars ({res['added']} new)")
     return {"submitted": total, "added": added}
+
+
+def submit_null(coord, real_job="halo-search-v1", job_id=None, mode="invert", inventory_job="halo-inventory-v2",
+                log=print):
+    """Null-test twin of a search job: the same stars and the same config, plus ``null=mode``
+    (see TessSearchConfig.null). Default id: ``<real_job>-null-<mode>``."""
+    real = coord.get(f"/api/jobs/{real_job}").json()
+    job_id = job_id or f"{real_job}-null-{mode}"
+    cfg = {**real["config"], "null": mode}
+    return submit_search(coord, inventory_job, job_id, cfg, description=f"null test ({mode}) of {real_job}", log=log)
 
 
 def wait_for_job(coord, job_id, poll=30, log=print):
