@@ -8,9 +8,45 @@ that browser's local storage only.
 The 3D views and sky imagery load three.js and Aladin Lite from the jsDelivr CDN, so
 the *browser* needs internet access for those; everything else is served by orion.
 
-Code: `src/lmc_transits/cluster/static/` (`index.html`, `app.js` for pages and routing,
-`sky.js` for the 3D views, `style.css`). Data comes from the read-only API described in
+Code: `src/lmc_transits/cluster/static/`:
+- `index.html`;
+- `app.js` for pages and routing;
+- `guide.js` for all the explanatory text: job descriptions, config glossary, chart help,
+  candidate narratives and the Guide page;
+- `sky.js` for the 3D views;
+- `style.css`. Data comes from the read-only API described in
 [cluster.md](cluster.md#http-api).
+
+## Explanations throughout
+
+The dashboard explains itself, for someone who isn't an astronomer:
+- **Guide** (`#/guide`): what the project does, the pipeline step by step with live numbers
+  (stars searched, candidates, how many survived each stage), a glossary, and every file
+  in `docs/` rendered in the browser (`#/guide/<name>`, e.g. `#/guide/vetting`). Links
+  between docs stay inside the dashboard.
+- **Overview → Happening now**: each active job in one plain sentence, with progress.
+- **Job page → What this job does**:
+  - the steps every task of that kind goes through;
+  - the job's settings, each explained.
+- **Job page → Running / Just finished**: which star each task is working on (TIC,
+  population, sectors, magnitude; for vetting, the candidate's period, SNR and known
+  status) and what the last dozen tasks found.
+- **Results → What am I looking at?** (collapsible): what each column means.
+- **Candidate drawer**: every tab starts with
+  - *About this view*: what the chart shows in general. It is collapsible, and the
+    browser remembers whether you collapsed it.
+  - *For this candidate* (highlighted): what the numbers say about this one, generated
+    from its data:
+    - period, duration, depth, SNR and number of transits;
+    - what size of companion the depth implies;
+    - odd/even and secondary-eclipse results;
+    - warnings for suspicious periods, and every search flag in words;
+    - the vetting outcome, and the first reason it failed;
+    - on the orbit and sky tabs, the star's population, velocity, orbit and chemistry;
+    - on Real sky, how many neighbours could fake the dip and what ZTF saw.
+
+The text lives in `guide.js` (`HELP`, `candidateStory`, `jobInfo`, `CONFIG_HELP`,
+`GLOSSARY`); when a method changes, update it there and in the docs in the same commit.
 
 ## Overview (`#/`)
 
