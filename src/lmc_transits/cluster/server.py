@@ -380,6 +380,24 @@ def _routes(app):
         job["stats"] = st
         return job
 
+    @app.get("/api/findings/{job_id}")
+    def findings(job_id: str):
+        """Non-planet findings of a search job: halo EBs and few-transit events
+        (notable.parquet) and the stars behind rejected signals (byproducts.json)."""
+
+        import pandas as pd
+        d = _job_dir(job_id)
+        out = {"notable": [], "byproducts": []}
+        if (d / "notable.parquet").exists():
+            df = pd.read_parquet(d / "notable.parquet")
+            out["notable"] = json.loads(df.to_json(orient="records"))
+        if (d / "byproducts.json").exists():
+            out["byproducts"] = json.loads((d / "byproducts.json").read_text())
+        for k in ("notable.parquet", "byproducts.json"):
+            f = d / k
+            out[f"{k.split('.')[0]}_updated"] = f.stat().st_mtime if f.exists() else None
+        return out
+
     @app.get("/api/guide")
     def docs_index():
         return {"docs": sorted(p.stem for p in DOCS.glob("*.md"))}

@@ -65,6 +65,7 @@ const routes = [
   [/^#\/sky(?:\/([^/]+))?(?:\/(\d+))?(?:\/(globe|inside|galaxy))?$/, skyPage, "sky"],
   [/^#\/guide(?:\/([A-Za-z0-9._-]+))?$/, guidePage, "guide"],
   [/^#\/shortlist$/, shortlistPage, "shortlist"],
+  [/^#\/findings$/, findingsPage, "findings"],
 ];
 function route() {
   clearInterval(timer);
@@ -78,7 +79,7 @@ function route() {
       current = () => fn(...m.slice(1).map((x) => (x === undefined ? undefined : decodeURIComponent(x))));
       current();
       // pages that poll on their own (or shouldn't be re-rendered under the user) are excluded
-      if (fn !== candidates && fn !== skyPage && fn !== guidePage && fn !== shortlistPage) timer = setInterval(() => current(), 5000);
+      if (fn !== candidates && fn !== skyPage && fn !== guidePage && fn !== shortlistPage && fn !== findingsPage) timer = setInterval(() => current(), 5000);
       return;
     }
   }
@@ -755,6 +756,56 @@ async function shortlistPage() {
   </div>`;
   document.querySelectorAll("button[data-open]").forEach((b) => (b.onclick = () => showResult(short[+b.dataset.open])));
   document.querySelectorAll("tr[data-k]").forEach((tr) => (tr.onclick = () => showResult(known[+tr.dataset.k])));
+}
+
+// ---------------------------------------------------------------- findings (non-planet)
+async function findingsPage() {
+  $("#view").innerHTML = '<div class="panel muted">loading…</div>';
+  let f, ebjob = null;
+  try { f = await api(`/api/findings/${SEARCH_JOB}`); } catch (e) { $("#view").innerHTML = `<div class="panel">${esc(e.message)}</div>`; return; }
+  try { ebjob = await api(`/api/jobs/${SEARCH_JOB}-ebvet-v1`); } catch {}
+  const n = f.notable || [], b = f.byproducts || [];
+  const ebs = n.filter((r) => r.disposition === "likely_eb" && ["new", "known_host"].includes(r.known));
+  const goodEB = ebs.filter((r) => r.location === "target" && r.real);
+  const ctrl = n.filter((r) => r.known === "known_eb");
+  const few = n.filter((r) => r.disposition === "insufficient_events" && ["new", "known_host"].includes(r.known));
+  const newNb = b.filter((r) => r.status === "not in any catalogue");
+  const newNbC = newNb.filter((r) => (r.ztf_validation || {}).confirmed);
+  const running = ebjob && (ebjob.counts.done || 0) < ebjob.total;
+  const pct = (x) => `${num(100 * x, 1)}%`;
+  const thumbs = (r) => (r.files || []).map((fl) => `<a target="_blank" href="/api/files/${encodeURIComponent(r.vet_job)}/${encodeURIComponent(fl)}">${fl.includes("pixels") ? "pixels" : "transits"}</a>`).join(" · ");
+  const pop = { accreted: 0, unclassified: 1, in_situ: 2 };
+  goodEB.sort((a, c) => (pop[a.population] ?? 3) - (pop[c.population] ?? 3) || c.depth - a.depth);
+  $("#view").innerHTML = `
+  <div class="panel">
+    <h2>Findings that aren't planets</h2>
+    <p>Most signals the search found are not planets, but many are real: eclipsing binaries and other variable stars. Those that no catalogue lists are small discoveries in their own right. This page collects them. Planet candidates are on the <a href="#/shortlist">Shortlist</a>. Method: <a href="#/guide/vetting">vetting guide, By-products</a>; full tables: <a href="#/guide/notable">notable.md</a>, <a href="#/guide/byproducts">byproducts.md</a>.</p>
+    ${running ? `<div class="note">Vetting of the halo-star eclipsing binaries is still running (${int(ebjob.counts.done)} / ${int(ebjob.total)}). Rebuild this page's data with <span class="mono">lmc halo notable</span> when it finishes.</div>` : ""}
+    <div class="grid cards">
+      <div class="card hi"><div class="k">New halo eclipsing binaries</div><div class="v">${int(goodEB.length)}</div><div class="s">uncatalogued, on the halo star, consistent (of ${int(ebs.length)} vetted)</div></div>
+      <div class="card"><div class="k">Few-transit events</div><div class="v">${int(few.length)}</div><div class="s">1–2 eclipses or transits; long periods</div></div>
+      <div class="card hi"><div class="k">New EBs among neighbours</div><div class="v">${int(newNbC.length)}</div><div class="s">confirmed in ZTF (${int(newNb.length)} uncatalogued in total)</div></div>
+      <div class="card"><div class="k">Controls</div><div class="v">${int(ctrl.filter((r) => r.location === "target").length)} / ${int(ctrl.length)}</div><div class="s">catalogued halo EBs placed on the target</div></div>
+    </div>
+  </div>
+  <div class="panel"><h2>New eclipsing binaries on halo stars</h2>
+    <p class="muted">The eclipses are on the halo star itself: the TESS difference image is centred on it and/or ZTF sees them. No catalogue lists them. Accreted (dwarf-galaxy) stars first. "Duty" = eclipse length / period: large for close or contact binaries, small for detached ones (the most useful for masses and radii).</p>
+    ${goodEB.length ? `<table><thead><tr><th>TIC</th><th>Population</th><th>[M/H]</th><th>G</th><th>Dist (kpc)</th><th>Period (d)</th><th>Depth</th><th>Duty</th><th>Evidence</th><th>Period note</th><th>Figures</th></tr></thead><tbody>
+    ${goodEB.map((r) => `<tr><td class="mono">${esc(r.tic)}</td><td>${esc(r.population || "")}</td><td>${num(r.mh, 2)}</td><td>${num(r.g, 1)}</td><td>${num(r.dist_kpc, 2)}</td>
+      <td>${num(r.period_true, 5)}${r.period_true !== r.period ? ` <span class="muted">(found ${num(r.period, 4)})</span>` : ""}</td><td>${pct(r.depth)}</td><td>${num(r.duty, 3)}</td><td>${esc(r.location_evidence)}</td><td class="muted">${esc(r.period_note)}</td><td>${thumbs(r)}</td></tr>`).join("")}</tbody></table>` : '<div class="empty">None yet.</div>'}
+  </div>
+  <div class="panel"><h2>Few-transit events on halo stars</h2>
+    <p class="muted">Only one or two eclipses or transits in the data, so the period is uncertain (often a multiple of the true one). Long-period eclipsing binaries, and possibly long-period transiting planets.</p>
+    ${few.length ? `<table><thead><tr><th>TIC</th><th>Population</th><th>P (d)</th><th>Depth</th><th>Duration (h)</th><th>Location</th><th>Consistent</th><th>Figures</th></tr></thead><tbody>
+    ${few.sort((a, c) => a.depth - c.depth).map((r) => `<tr><td class="mono">${esc(r.tic)}</td><td>${esc(r.population || "")}</td><td>${num(r.period, 3)}</td><td>${pct(r.depth)}</td><td>${num(r.duration_h, 1)}</td>
+      <td>${esc(r.location)}${r.location_evidence ? ` <span class="muted">(${esc(r.location_evidence)})</span>` : ""}</td><td>${r.real ? "yes" : "no"}</td><td>${thumbs(r)}</td></tr>`).join("")}</tbody></table>` : '<div class="empty">None yet.</div>'}
+  </div>
+  <div class="panel"><h2>Uncatalogued eclipsing binaries among the neighbours</h2>
+    <p class="muted">Stars whose eclipses leaked into a halo target's TESS pixels, traced by ZTF or the pixel test, and in no catalogue at their own position. These are ordinary field stars, not halo stars. "Confirmed" means the eclipse shows in the star's own ZTF light curve.</p>
+    ${newNb.length ? `<table><thead><tr><th>Gaia DR3</th><th>G</th><th>Found via</th><th>Sep (″)</th><th>Period (d)</th><th>Evidence</th><th>ZTF</th></tr></thead><tbody>
+    ${newNb.sort((a, c) => ((c.ztf_validation || {}).confirmed ? 1 : 0) - ((a.ztf_validation || {}).confirmed ? 1 : 0)).map((r) => `<tr><td class="mono">${esc(r.source_id)}</td><td>${num(r.g, 1)}</td><td class="mono">TIC ${esc(r.tic)}</td><td>${num(r.sep_arcsec, 1)}</td><td>${num(r.period, 5)}</td><td>${esc(r.evidence)}</td>
+      <td>${(r.ztf_validation || {}).confirmed ? `<b>confirmed</b> <span class="muted">${esc((r.ztf_validation || {}).summary || "")}</span>` : `<span class="muted">${esc((r.ztf_validation || {}).summary || (r.ztf_validation || {}).ztf || "")}</span>`}</td></tr>`).join("")}</tbody></table>` : '<div class="empty">None yet (run <span class="mono">lmc halo byproducts</span>).</div>'}
+  </div>`;
 }
 
 // ---------------------------------------------------------------- guide
