@@ -165,6 +165,7 @@ class Submit(BaseModel):
 class Action(BaseModel):
     action: str
     tasks: list[str] | None = None      # for "rerun": ids of finished tasks to run again
+    priority: int | None = None         # for "priority": the job's new priority (higher runs first)
 
 
 class Command(BaseModel):
@@ -297,8 +298,10 @@ def _routes(app):
             return {"requeued": S.store.retry_failed(job_id)}
         elif b.action == "rerun":
             return {"requeued": S.store.rerun_tasks(job_id, b.tasks or [])}
+        elif b.action == "priority" and b.priority is not None:
+            S.store.set_job_priority(job_id, b.priority)
         else:
-            raise HTTPException(400, "action must be pause | resume | cancel | retry | rerun")
+            raise HTTPException(400, "action must be pause | resume | cancel | retry | rerun | priority")
         return {"ok": True}
 
     @app.post("/api/workers/{worker_id}/command", dependencies=auth)

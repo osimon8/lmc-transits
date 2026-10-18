@@ -49,7 +49,12 @@ def cmd_jobs(args):
 
 
 def cmd_job_action(args):
-    r = _coord(args).post(f"/api/jobs/{args.job}/action", json={"action": args.action}).json()
+    body = {"action": args.action}
+    if args.action == "priority":
+        if args.value is None:
+            sys.exit("usage: lmc job <id> priority <number>")
+        body["priority"] = args.value
+    r = _coord(args).post(f"/api/jobs/{args.job}/action", json=body).json()
     print(r)
 
 
@@ -246,7 +251,8 @@ def main(argv=None):
     x.set_defaults(fn=cmd_jobs)
     x = sub.add_parser("job", help="pause / resume / cancel / retry a job")
     x.add_argument("job")
-    x.add_argument("action", choices=["pause", "resume", "cancel", "retry"])
+    x.add_argument("action", choices=["pause", "resume", "cancel", "retry", "priority"])
+    x.add_argument("value", nargs="?", type=int, help="for priority: the new priority (higher runs first)")
     x.set_defaults(fn=cmd_job_action)
     x = sub.add_parser("node", help="drain / stop / resume / forget a worker node")
     x.add_argument("action", choices=["drain", "stop", "resume", "forget"],

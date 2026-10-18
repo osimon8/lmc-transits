@@ -189,6 +189,12 @@ class Store:
             self.event(f"job {job_id}: requeued {n} failed/cancelled tasks", c=c)
         return n
 
+    def set_job_priority(self, job_id, priority):
+        """Jobs are claimed in order of job priority, then task priority, then age."""
+        with self.tx() as c:
+            c.execute("UPDATE jobs SET priority=? WHERE id=?", (int(priority), job_id))
+            self.event(f"job {job_id}: priority set to {int(priority)}", c=c)
+
     def rerun_tasks(self, job_id, task_ids):
         """Requeue finished tasks (e.g. after a transient failure degraded their results).
         Their results are replaced when they complete again."""
