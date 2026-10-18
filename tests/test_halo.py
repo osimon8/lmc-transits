@@ -80,3 +80,12 @@ def test_gpu_kernel_matches_cpu():
     assert [round(p.period, 6) for p in a.peaks] == [round(p.period, 6) for p in b.peaks]
     rel = np.abs(a.power - b.power) / np.maximum(a.power, 1e-9)
     assert np.median(rel) < 1e-3
+
+
+def test_s3_keys_for_tess_products():
+    from lmc_transits.halo.tess import s3_key
+    assert s3_key("mast:HLSP/qlp/s0038/0000/0000/0000/6174/hlsp_qlp_tess_ffi_s0038-0000000000006174_tess_v01_llc.fits") == \
+        "mast/hlsp/qlp/s0038/0000/0000/0000/6174/hlsp_qlp_tess_ffi_s0038-0000000000006174_tess_v01_llc.fits"
+    assert s3_key("mast:TESS/product/tess2025099153000-s0091-0000000000705264-0288-s_lc.fits") == \
+        "tess/public/tid/s0091/0000/0000/0070/5264/tess2025099153000-s0091-0000000000705264-0288-s_lc.fits"
+    assert s3_key("mast:JWST/product/x.fits") is None

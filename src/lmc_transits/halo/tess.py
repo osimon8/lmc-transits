@@ -15,6 +15,9 @@ from pathlib import Path
 import numpy as np
 
 MAST_DOWNLOAD = "https://mast.stsci.edu/api/v0.1/Download/file?uri="
+# The same files in the AWS open-data bucket (us-east-1, anonymous). Faster under parallel
+# load than MAST's download service, and free and fast from inside AWS.
+S3_BASE = os.environ.get("LMC_S3_BASE", "https://stpubdata.s3.amazonaws.com/")
 PREFERENCE = {"SPOC": 0, "TESS-SPOC": 1, "QLP": 2}
 TIC_COLUMNS = ["ID", "GAIA", "Tmag", "Teff", "logg", "rad", "mass", "contratio", "disposition", "Vmag"]
 
@@ -62,29 +65,55 @@ def lightcurve_inventory(tic_ids):
     return out
 
 
-def download(uri, cache_dir, retries=4):
-    """Fetch a MAST file into the worker cache (resumable: cached files are reused)."""
+def s3_key(uri):
+    """Key of a MAST product in the stpubdata bucket, or None if the layout is unknown.
+
+    mast:HLSP/qlp/...                         -> mast/hlsp/qlp/...
+    mast:TESS/product/tess...-s0091-<16-digit TIC>-..._lc.fits
+                                              -> tess/public/tid/s0091/0000/0000/0070/5264/<file>
+    """
+    if uri.startswith("mast:HLSP/"):
+        return "mast/hlsp/" + uri[len("mast:HLSP/"):]
+    if uri.startswith("mast:TESS/product/"):
+        name = uri.rsplit("/", 1)[-1]
+        parts = name.split("-")
+        if len(parts) >= 4 and parts[1].startswith("s") and len(parts[2]) == 16:
+            tid = parts[2]
+            return f"tess/public/tid/{parts[1]}/{tid[0:4]}/{tid[4:8]}/{tid[8:12]}/{tid[12:16]}/{name}"
+    return None
+
+
+def _fetch(url, path):
     import httpx
+    tmp = path.with_suffix(".part")
+    with httpx.stream("GET", url, timeout=120, follow_redirects=True) as r:
+        r.raise_for_status()
+        with open(tmp, "wb") as f:
+            for chunk in r.iter_bytes(1 << 16):
+                f.write(chunk)
+    os.replace(tmp, path)
+
+
+def download(uri, cache_dir, retries=4):
+    """Fetch a TESS product into the worker cache (cached files are reused): from the AWS
+    open-data bucket when the product is there, else from MAST."""
     name = uri.rsplit("/", 1)[-1]
     path = Path(cache_dir) / "tess" / name
     if path.exists() and path.stat().st_size > 0:
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
-    url = MAST_DOWNLOAD + urllib.parse.quote(uri, safe=":/")
+    key = s3_key(uri)
+    urls = ([S3_BASE + key] if key and S3_BASE else []) + [MAST_DOWNLOAD + urllib.parse.quote(uri, safe=":/")]
     for attempt in range(retries):
-        try:
-            tmp = path.with_suffix(".part")
-            with httpx.stream("GET", url, timeout=120, follow_redirects=True) as r:
-                r.raise_for_status()
-                with open(tmp, "wb") as f:
-                    for chunk in r.iter_bytes(1 << 16):
-                        f.write(chunk)
-            os.replace(tmp, path)
-            return path
-        except Exception:
-            if attempt == retries - 1:
-                raise
-            time.sleep(2 * 2 ** attempt)
+        for url in urls:
+            try:
+                _fetch(url, path)
+                return path
+            except Exception as e:
+                err = e
+        if attempt == retries - 1:
+            raise err
+        time.sleep(2 * 2 ** attempt)
 
 
 def read_lightcurve(path, provenance):
