@@ -242,23 +242,49 @@ Editing the checkout no longer affects it. It updates when the coordinator resta
 Before that it ran from the checkout, and any uncommitted edit made its code version
 "dirty", so it drained and restarted over and over and stopped taking tasks.
 
-The coordinator still runs from the checkout, and builds the worker wheel from it at the
-first request after a restart. **Commit before restarting the coordinator,** so the
-version name matches what's actually in the wheel.
+**The coordinator runs a released snapshot, not the checkout** (since 2026-10-18). Before,
+it ran from the checkout: the dashboard's JavaScript was served straight from the working
+tree, so a half-finished edit was live the moment it was saved, and the worker wheel was
+built from uncommitted edits. Now `lmc-coordinator` runs
+`~/.local/share/lmc-transits/coordinator/current`, a snapshot of one commit with its own
+venv. Editing the checkout changes nothing that's running. Docs are the exception: the
+dashboard's Guide reads `docs/` from the checkout (`LMC_DOCS_DIR`), because analysis runs
+regenerate them.
+
+### Releasing
+
+```bash
+.venv/bin/pytest && git commit ...              # 1. commit
+.venv/bin/python scripts/release_coordinator.py # 2. release HEAD
+.venv/bin/python scripts/release_coordinator.py --rollback   # if needed
+.venv/bin/python scripts/release_coordinator.py --status
+```
+
+A release:
+1. snapshots HEAD (`git archive`) into `coordinator/releases/<commit>`, with its own venv;
+2. runs the unit tests in the snapshot;
+3. starts it on port 8771 against a **copy** of the queue database (no lease reaper), and
+   runs `scripts/smoke_dashboard.py` against it:
+   - every read-only API route for every job;
+   - `node --check` on the dashboard's JavaScript;
+   - every page in headless Chrome, failing on JavaScript errors or server errors shown on
+     the page;
+4. only if all of that passes, points `current` at it, installs the unit file if it
+   changed, restarts the service, and rolls back automatically if the live site doesn't
+   come up within 90 s.
+
+It keeps the last 5 releases. `scripts/smoke_dashboard.py` with no argument checks the
+live dashboard at any time.
 
 ### How updates reach workers
 
-
-1. Change code on orion; run `.venv/bin/pytest`; commit.
-2. `systemctl --user restart lmc-coordinator`. It now serves the new version (a
-   wheel is built per version, under `cluster/dist/`).
-3. Workers notice within ~20 s, finish their current tasks, exit with code 75, and
+1. Release as above.
+2. Workers notice within ~20 s, finish their current tasks, exit with code 75, and
    their wrapper (or systemd for orion's worker) reinstalls the new wheel and restarts.
 
-The version is the git commit, plus `-dirty-<hash>` for uncommitted changes, so
-uncommitted edits still roll out but are visibly not a commit. Results record the
-`code_version` of the worker that produced them (`tasks.code_version`); check
-`lmc jobs`/the job page before mixing results from different versions in one analysis.
+The version is the released commit. Results record the `code_version` of the worker that
+produced them (`tasks.code_version`); check `lmc jobs`/the job page before mixing results
+from different versions in one analysis.
 
 **Changing search settings means a new job id** (`--job halo-search-v2`). The
 coordinator refuses to add tasks to an existing job with a different config, so a job's

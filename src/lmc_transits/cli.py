@@ -29,7 +29,7 @@ def cmd_coord_init(args):
 
 def cmd_coord_serve(args):
     from .cluster.server import serve
-    serve(args.host, args.port)
+    serve(args.host, args.port, db_path=args.db, reaper=not args.no_reaper)
 
 
 def cmd_worker(args):
@@ -269,6 +269,9 @@ def main(argv=None):
     x = cs.add_parser("serve", help="serve the API and dashboard")
     x.add_argument("--host", default="0.0.0.0")
     x.add_argument("--port", type=int, default=8770)
+    x.add_argument("--db", help="queue database (default: <data>/cluster/coordinator.sqlite); "
+                   "the release smoke test points this at a copy")
+    x.add_argument("--no-reaper", action="store_true", help="don't requeue expired leases (smoke tests)")
     x.set_defaults(fn=cmd_coord_serve)
 
     w = sub.add_parser("worker", help="run a worker that pulls tasks from the coordinator")

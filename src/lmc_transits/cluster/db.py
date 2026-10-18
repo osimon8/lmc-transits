@@ -397,7 +397,42 @@ class Store:
             j["counts"] = by.get(j["id"], {})
             j["total"] = sum(j["counts"].values())
             j["dispositions"] = disp.get(j["id"], {})
+        eta = self.job_eta()
+        for j in jobs:
+            j["eta"] = eta.get(j["id"]) if (j["counts"].get("pending") or j["counts"].get("leased")) else None
         return jobs
+
+    def job_eta(self, now=None, window_s=1800, min_tasks=10):
+        """Estimated completion per unfinished job, from its own recent throughput: tasks done
+        in the last 30 min (2 h if fewer than ``min_tasks``), with the workers it's running on.
+        Workers are shared between jobs by priority, so the estimate holds only while the mix
+        of jobs and workers stays as it is."""
+        now = now or time.time()
+        out = {}
+        open_jobs = self.query("SELECT job_id, SUM(status='pending') AS pending, SUM(status='leased') AS leased"
+                               " FROM tasks WHERE status IN ('pending','leased') GROUP BY job_id")
+        for j in open_jobs:
+            jid, left = j["job_id"], (j["pending"] or 0) + (j["leased"] or 0)
+            for w in (window_s, 4 * window_s):
+                r = self.query("SELECT COUNT(*) AS n, MIN(finished) AS t0 FROM tasks"
+                               " WHERE job_id=? AND status IN ('done','failed') AND finished > ?", (jid, now - w))[0]
+                if r["n"] >= min_tasks:
+                    break
+            workers = [x["worker_id"] for x in self.query(
+                "SELECT DISTINCT worker_id FROM tasks WHERE job_id=? AND status='leased'", (jid,))]
+            span = max(now - (r["t0"] or now), 60.0) if r["n"] else 0
+            rate = r["n"] / span * 3600 if r["n"] >= 3 and span else 0.0
+            out[jid] = {"remaining": left, "rate_per_h": rate, "window_s": w, "workers": workers,
+                        "eta_s": left / rate * 3600 if rate > 0 else None,
+                        "finish_at": now + left / rate * 3600 if rate > 0 else None,
+                        "state": "running" if rate > 0 else ("starting" if workers else "waiting for workers")}
+        # A job with no workers is (usually) queued behind higher-priority ones: say which.
+        ahead = [(k, v["finish_at"]) for k, v in out.items() if v["finish_at"]]
+        for v in out.values():
+            if v["state"] == "waiting for workers" and ahead:
+                v["behind"] = [k for k, _ in ahead]
+                v["starts_at"] = max(t for _, t in ahead)
+        return out
 
     def throughput(self, since, bucket_s=300):
         rows = self.query("SELECT CAST(finished / ? AS INTEGER) * ? AS b, kind, COUNT(*) AS n,"

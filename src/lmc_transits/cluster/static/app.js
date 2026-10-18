@@ -15,6 +15,22 @@ const ago = (ts) => {
 };
 const dur = (s) => (s == null ? "–" : s < 120 ? `${s.toFixed(1)} s` : s < 7200 ? `${(s / 60).toFixed(1)} min` : `${(s / 3600).toFixed(1)} h`);
 
+// Estimated completion from the job's recent throughput (server: Store.job_eta).
+function finishAt(ts) {
+  const d = new Date(ts * 1000), now = new Date();
+  const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === now.toDateString() ? t : `${d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })} ${t}`;
+}
+function etaText(e, long = false) {
+  if (!e) return "";
+  if (!e.eta_s) {
+    if (e.state === "starting") return "just started: no rate yet";
+    return e.behind ? `queued behind ${e.behind.join(", ")}: starts ~${finishAt(e.starts_at)}` : "waiting for workers (none online?)";
+  }
+  const w = e.workers.length;
+  return `≈ ${dur(e.eta_s)} left · done ~${finishAt(e.finish_at)}` + (long ? ` · ${int(Math.round(e.rate_per_h))} tasks/h over the last ${Math.round(e.window_s / 60)} min on ${w} worker${w === 1 ? "" : "s"}` : "");
+}
+
 function token() { try { return localStorage.getItem("lmc_token"); } catch { return null; } }
 function setToken(t) { try { t ? localStorage.setItem("lmc_token", t) : localStorage.removeItem("lmc_token"); } catch {} }
 
@@ -126,7 +142,7 @@ function jobRow(j, admin) {
   return `<tr class="click" title="${esc(Guide.jobShort(j))}" onclick="location.hash='#/job/${encodeURIComponent(j.id)}'">
     <td><b>${esc(j.id)}</b><div class="muted">${esc(j.kind)}${j.description ? " · " + esc(j.description) : ""}</div></td>
     <td><span class="pill ${esc(j.status)}">${esc(j.status)}</span></td>
-    <td>${progress(c, j.total)}<div class="muted">${int(c.done || 0)} / ${int(j.total)} tasks${c.failed ? ` · <span style="color:var(--bad)">${int(c.failed)} failed</span>` : ""}</div></td>
+    <td>${progress(c, j.total)}<div class="muted">${int(c.done || 0)} / ${int(j.total)} tasks${c.failed ? ` · <span style="color:var(--bad)">${int(c.failed)} failed</span>` : ""}</div>${j.eta ? `<div class="muted">${esc(etaText(j.eta))}</div>` : ""}</td>
     <td>${ds || '<span class="muted">–</span>'}</td>
     <td onclick="event.stopPropagation()">${admin ? `<div class="actions">
       ${j.status === "active" ? `<button class="btn small" onclick="act('/api/jobs/${encodeURIComponent(j.id)}/action',{action:'pause'})">Pause</button>` : `<button class="btn small" onclick="act('/api/jobs/${encodeURIComponent(j.id)}/action',{action:'resume'})">Resume</button>`}
@@ -190,6 +206,7 @@ function nowRunning(jobs) {
     const left = (j.counts.pending || 0) + (j.counts.leased || 0);
     return `<div class="now"><a href="#/job/${encodeURIComponent(j.id)}"><b>${esc(j.id)}</b></a>
       <span class="muted">${int(j.counts.done || 0)} / ${int(j.total)} done · ${int(j.counts.leased || 0)} running · ${int(left)} left</span>
+      ${j.eta ? `<div class="muted">${esc(etaText(j.eta, true))}</div>` : ""}
       <div>${esc(Guide.jobShort(j))}</div></div>`;
   }).join("") : '<div class="muted">Nothing queued: the workers are idle.</div>';
   return `<div class="panel"><h2>Happening now <a class="muted" style="font-size:13px;font-weight:normal" href="#/guide">how the search works →</a></h2>${body}</div>`;
@@ -220,9 +237,7 @@ async function jobView(id) {
   try { j = await api(`/api/jobs/${encodeURIComponent(id)}`); } catch (e) { $("#view").innerHTML = `<div class="panel">${esc(e.message)}</div>`; return; }
   const admin = !!token();
   const s = j.stats || {};
-  const rate = s.t1 && s.t0 && s.t1 > s.t0 ? (s.n / (s.t1 - s.t0)) : null;
-  const remaining = (j.counts.pending || 0) + (j.counts.leased || 0);
-  const eta = rate ? remaining / rate : null;
+  const e = j.eta;
   $("#view").innerHTML = `
   <div class="panel"><a href="#/">← Overview</a>
     <h2 style="margin-top:10px">${esc(j.id)} <span class="pill ${esc(j.status)}">${esc(j.status)}</span></h2>
@@ -232,7 +247,7 @@ async function jobView(id) {
       <div class="card"><div class="k">Done</div><div class="v">${int(j.counts.done || 0)}</div><div class="s">of ${int(j.total)} tasks</div></div>
       <div class="card"><div class="k">Running</div><div class="v">${int(j.counts.leased || 0)}</div><div class="s">${int(j.counts.pending || 0)} pending</div></div>
       <div class="card"><div class="k">Stars searched</div><div class="v">${int(s.objs || 0)}</div><div class="s">mean ${dur(s.mean)} per task</div></div>
-      <div class="card"><div class="k">ETA</div><div class="v">${eta ? dur(eta) : "–"}</div><div class="s">at the current rate</div></div>
+      <div class="card"><div class="k">Estimated finish</div><div class="v">${e && e.eta_s ? dur(e.eta_s) : "–"}</div><div class="s">${e ? (e.eta_s ? `~${esc(finishAt(e.finish_at))} · ${int(Math.round(e.rate_per_h))} tasks/h on ${e.workers.length} worker${e.workers.length === 1 ? "" : "s"} (last ${Math.round(e.window_s / 60)} min)` : esc(etaText(e))) : "finished"}</div></div>
     </div>
     <div class="actions">
       <a class="btn" href="#/candidates" onclick="sessionStorage.setItem('job','${esc(j.id)}')">View results</a>
@@ -812,6 +827,7 @@ async function shortlistPage() {
     ${funnelHTML(rows)}
   </div>
   ${short.length ? short.map(shortCard).join("") : '<div class="panel empty">No candidate has survived every check yet.</div>'}
+  <div id="sl-ebs"></div>
   <div class="panel"><h2>Already-known signals we recovered</h2>
     <p class="muted">Not discoveries, but a check on the pipeline: these were found by the search and are already catalogued as TESS Objects of Interest, community candidates or false positives. How they fare in vetting shows whether the tests behave.</p>
     <table><thead><tr><th>Object</th><th>Known as</th><th>Period</th><th>Depth</th><th>SNR</th><th>Vetting</th><th>Main doubt or failure</th></tr></thead><tbody>
@@ -824,6 +840,39 @@ async function shortlistPage() {
   </div>`;
   document.querySelectorAll("button[data-open]").forEach((b) => (b.onclick = () => showResult(short[+b.dataset.open])));
   document.querySelectorAll("tr[data-k]").forEach((tr) => (tr.onclick = () => showResult(known[+tr.dataset.k])));
+  shortlistEBs();
+}
+
+// Strong eclipsing-binary findings: not planets, but probably new discoveries. Ranked by the
+// number of independent lines of evidence that the eclipses are real and on the halo star.
+function ebEvidence(r) {
+  const ev = [];
+  if (r.location === "target") ev.push(["on target", r.location_evidence === "pixels" ? "TESS difference image centred on the star" : `located by ${r.location_evidence}`]);
+  for (const g of ["ztf", "atlas"]) if (r[g] === "pass") ev.push([`${g.toUpperCase()} confirms`, r[`${g}_reason`] || "eclipses seen from the ground at the TESS ephemeris"]);
+  if (r.rv_variable) ev.push(["Gaia RV variable", "Gaia's radial velocities vary: an independent sign of a binary"]);
+  if (r.real && !r.real_note) ev.push(["consistent eclipses", "eclipse depths and timing hold up across the data"]);
+  if (r.n_events >= 10) ev.push([`${int(r.n_events)} eclipses`, "many eclipses observed"]);
+  return ev;
+}
+async function shortlistEBs() {
+  const el = $("#sl-ebs");
+  if (!el) return;
+  let f;
+  try { f = await api(`/api/findings/${SEARCH_JOB}`); } catch { return; }
+  const pop = { accreted: 0, unclassified: 1, in_situ: 2 };
+  const ebs = (f.notable || []).filter((r) => r.disposition === "likely_eb" && ["new", "known_host"].includes(r.known) && r.location === "target" && r.real)
+    .map((r) => ({ ...r, ev: ebEvidence(r) }))
+    .sort((a, c) => c.ev.length - a.ev.length || (pop[a.population] ?? 3) - (pop[c.population] ?? 3) || c.snr - a.snr);
+  if (!ebs.length) return;
+  const thumbs = (r) => (r.files || []).map((fl) => `<a target="_blank" href="/api/files/${encodeURIComponent(r.vet_job)}/${encodeURIComponent(fl)}">${fl.includes("pixels") ? "pixels" : "eclipses"}</a>`).join(" · ");
+  el.innerHTML = `<div class="panel"><h2>Strong eclipsing-binary findings (${ebs.length})</h2>
+    <p>Not planets, but very probably <b>new discoveries</b>: eclipsing binaries on halo stars that no catalogue lists, with the eclipses placed on the star itself. Binaries in the accreted halo are rare and useful (masses and radii of old, metal-poor stars). Ranked by the number of independent lines of evidence; ZTF/ATLAS columns fill in as the ground checks finish. More (few-transit events, eclipsing neighbours) on <a href="#/findings">Findings</a>.</p>
+    <table><thead><tr><th>Object</th><th>Population</th><th>[M/H]</th><th>G</th><th>Period</th><th>Depth</th><th>Type</th><th>Evidence</th><th>Figures</th></tr></thead><tbody>
+    ${ebs.map((r) => `<tr><td class="mono">TIC ${esc(r.tic)}</td><td>${esc(r.population || "")}</td><td>${num(r.mh, 2)}</td><td>${num(r.g, 1)}</td>
+      <td>${num(r.period_true || r.period, 4)} d${r.period_true && Math.abs(r.period_true - r.period) > 1e-4 ? ` <span class="muted">(found ${num(r.period, 4)})</span>` : ""}</td>
+      <td>${num(100 * r.depth, 1)}%</td><td class="muted">${esc(r.eb_type || "")}</td>
+      <td>${r.ev.map(([k, t]) => `<span class="pill pass" title="${esc(t)}">${esc(k)}</span>`).join(" ")}</td><td>${thumbs(r)}</td></tr>`).join("")}
+    </tbody></table></div>`;
 }
 
 // ---------------------------------------------------------------- findings (non-planet)

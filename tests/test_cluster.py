@@ -361,3 +361,27 @@ def test_disk_full_task_is_handed_back_not_failed(tmp_path):
     w.running = {"t1": (fut, {"kind": "tess_search"}, None)}
     w._reap_finished()
     assert released == ["t1"] and w.failed == 0 and not list(tmp_path.glob("*.fail.json"))
+
+
+def test_job_eta_from_recent_throughput(tmp_path):
+    import time
+    st = Store(tmp_path / "c.sqlite")
+    st.register_worker("w1", "h", {})
+    st.submit("a", "sleep", [{"i": i} for i in range(30)])
+    st.submit("b", "sleep", [{"i": i} for i in range(5)])
+    got = st.claim("w1", ["sleep"], 10, 0, 60)
+    for t in got:
+        st.complete(t["id"], "w1", None, {}, [], 0.1, "v1")
+    now = time.time()
+    # 10 tasks finished spread over the last 10 minutes: 60 tasks/h.
+    with st.tx() as c:
+        for k, t in enumerate(got):
+            c.execute("UPDATE tasks SET finished=? WHERE id=?", (now - 600 + 60 * k, t["id"]))
+    eta = st.job_eta(now=now)
+    done_job = got[0]["job_id"]
+    e = eta[done_job]
+    left = e["remaining"]
+    assert e["state"] == "running" and abs(e["rate_per_h"] - 60) < 1
+    assert abs(e["eta_s"] - left / 60 * 3600) < 60
+    other = eta["b" if done_job == "a" else "a"]
+    assert other["state"] == "waiting for workers" and other["behind"] == [done_job]
