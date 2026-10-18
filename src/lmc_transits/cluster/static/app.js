@@ -109,7 +109,7 @@ function workerRow(w, admin, serverVer) {
     <td>${int(w.info.slots)} CPU${w.info.gpu_slots ? ` + ${w.info.gpu_slots} GPU` : ""}<div class="muted">${esc(w.info.gpu || "")}</div></td>
     <td>${int(w.leased)}</td>
     <td>${int(w.done_24h)}</td>
-    <td>${num(st.cpu_percent, 0)}% / ${num(st.mem_percent, 0)}%</td>
+    <td>${num(st.cpu_percent, 0)}% / ${num(st.mem_percent, 0)}%${st.disk_free_gb != null ? `<div class="muted" style="${st.disk_low ? "color:var(--bad)" : ""}" title="free disk where the cache lives · cache size / limit">disk ${num(st.disk_free_gb, 0)} GB free · cache ${num(st.cache_gb, 1)}/${num(st.cache_max_gb, 0)} GB${st.disk_low ? " · paused: low disk" : ""}</div>` : ""}</td>
     <td>${gpu}</td>
     <td class="mono">${esc(ver)}${w.stale_code ? ` <span class="pill warn" title="coordinator runs ${esc(serverVer)}">stale</span>` : ""}</td>
     <td>${admin ? `<div class="actions">
@@ -173,7 +173,7 @@ async function overview() {
   </div>
   ${nowRunning(d.jobs)}
   <div class="panel"><h2>Jobs</h2>${d.jobs.length ? `<table><thead><tr><th>Job</th><th>Status</th><th>Progress</th><th>Results</th><th></th></tr></thead><tbody>${d.jobs.map((j) => jobRow(j, admin)).join("")}</tbody></table>` : '<div class="empty">No jobs yet. Submit one with <span class="mono">lmc halo …</span> or <span class="mono">lmc sim submit</span>.</div>'}</div>
-  <div class="panel"><h2>Workers</h2>${d.workers.length ? `<table><thead><tr><th>Worker</th><th>State</th><th>Slots</th><th>Running</th><th>Done 24h</th><th>CPU / mem</th><th>GPU</th><th>Code</th><th></th></tr></thead><tbody>${d.workers.map((w) => workerRow(w, admin, d.code_version)).join("")}</tbody></table>` : '<div class="empty">No workers have connected yet. Start one with <span class="mono">lmc worker</span>.</div>'}</div>
+  <div class="panel"><h2>Workers</h2>${d.workers.length ? `<table><thead><tr><th>Worker</th><th>State</th><th>Slots</th><th>Running</th><th>Done 24h</th><th>CPU / mem / disk</th><th>GPU</th><th>Code</th><th></th></tr></thead><tbody>${d.workers.map((w) => workerRow(w, admin, d.code_version)).join("")}</tbody></table>` : '<div class="empty">No workers have connected yet. Start one with <span class="mono">lmc worker</span>.</div>'}</div>
   <div class="grid two">
     <div class="panel"><h2>Throughput, last 24 h <span class="muted">(stars per 10 min)</span></h2><div class="chartbox"><canvas id="tput"></canvas></div></div>
     <div class="panel"><h2>Activity</h2><div class="events">${d.events.map((e) => `<div class="${esc(e.level)}"><span class="muted">${new Date(e.ts * 1000).toLocaleTimeString()}</span> ${esc(e.message)}</div>`).join("")}</div></div>

@@ -102,6 +102,10 @@ def download(uri, cache_dir, retries=4):
     name = uri.rsplit("/", 1)[-1]
     path = Path(cache_dir) / "tess" / name
     if path.exists() and path.stat().st_size > 0:
+        try:
+            os.utime(path)            # "recently used", for the worker's cache trimming (DiskGuard)
+        except OSError:
+            pass
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
     key = s3_key(uri)

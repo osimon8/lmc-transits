@@ -302,3 +302,62 @@ def test_drain_command_exits_with_parked_code(tmp_path):
     finally:
         srv.terminate()
         srv.wait(10)
+
+
+def test_disk_guard_trims_oldest_and_spares_outbox(tmp_path):
+    from lmc_transits.cluster.worker import DiskGuard
+    (tmp_path / "tess").mkdir()
+    (tmp_path / "outbox" / "w").mkdir(parents=True)
+    for i in range(10):
+        f = tmp_path / "tess" / f"lc{i}.fits"
+        f.write_bytes(b"x" * 1_000_000)
+        os.utime(f, (1000 + i, 1000 + i))            # lc0 oldest
+    (tmp_path / "outbox" / "w" / "t.zip").write_bytes(b"y" * 5_000_000)
+    g = DiskGuard(tmp_path, max_gb=5e6 / 2**30, min_free_gb=0)
+    g.enforce()
+    left = sorted(p.name for p in (tmp_path / "tess").iterdir())
+    assert "lc0.fits" not in left and "lc9.fits" in left and len(left) <= 5
+    assert (tmp_path / "outbox" / "w" / "t.zip").exists()
+
+
+def test_disk_guard_stops_claiming_when_free_space_stays_low(tmp_path, monkeypatch):
+    from lmc_transits.cluster.worker import DiskGuard
+    g = DiskGuard(tmp_path, max_gb=100, min_free_gb=10)
+    monkeypatch.setattr(g, "free_bytes", lambda: 2 * 2**30)
+    g.enforce()
+    assert g.low
+    monkeypatch.setattr(g, "free_bytes", lambda: 50 * 2**30)
+    g.enforce()
+    assert not g.low
+
+
+def test_disk_full_task_is_handed_back_not_failed(tmp_path):
+    import errno
+    from concurrent.futures import Future
+
+    from lmc_transits.cluster.worker import Worker
+    w = Worker.__new__(Worker)
+    w.lock = threading.Lock()
+    w.done = w.failed = 0
+    w.worker_id = "w"
+    w.outbox = tmp_path
+    released = []
+
+    class C:
+        def release(self, ids, wid):
+            released.extend(ids)
+
+        def fail(self, *a):
+            raise AssertionError("should not be reported as a failure")
+    w.coord = C()
+
+    class G:
+        def enforce(self):
+            return 0
+    w.disk = G()
+    w.flush_outbox = lambda: None
+    fut = Future()
+    fut.set_exception(OSError(errno.ENOSPC, "No space left on device"))
+    w.running = {"t1": (fut, {"kind": "tess_search"}, None)}
+    w._reap_finished()
+    assert released == ["t1"] and w.failed == 0 and not list(tmp_path.glob("*.fail.json"))

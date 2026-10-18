@@ -241,6 +241,10 @@ def main(argv=None):
     w.add_argument("--slots", type=int, help="CPU task slots (default: cores - 1)")
     w.add_argument("--gpu", choices=["auto", "yes", "no"], default="auto")
     w.add_argument("--cache-dir", help="download cache + outbox (default ~/.cache/lmc-transits or $LMC_CACHE_DIR)")
+    w.add_argument("--cache-max-gb", type=float, help="trim the download cache to this size, least recently used first "
+                   "(default 20, or $LMC_CACHE_MAX_GB; 0 keeps nothing between tasks)")
+    w.add_argument("--min-free-gb", type=float, help="keep at least this much disk free: trim the cache, then stop taking "
+                   "tasks (default 10, or $LMC_MIN_FREE_GB)")
     w.add_argument("--name", help="suffix for the worker id, to run several on one host")
     w.add_argument("--kinds", help="comma-separated task kinds to accept (default: all)")
     w.add_argument("--exit-when-idle", type=float, metavar="MIN", help="exit after this many idle minutes")

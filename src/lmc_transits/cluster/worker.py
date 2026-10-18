@@ -16,6 +16,7 @@ Resilience:
 
 from __future__ import annotations
 
+import errno
 import json
 import multiprocessing as mp
 import os
@@ -101,6 +102,82 @@ def dir_size(p):
     return total
 
 
+class DiskGuard:
+    """Keeps the worker's download cache within limits.
+
+    - ``max_gb``: the cache (light curves, TESScut cutouts, simulated data) is trimmed back to
+      this size by deleting the least recently used files. 0 keeps nothing beyond the tasks
+      in flight.
+    - ``min_free_gb``: if the disk holding the cache has less free space than this, cache
+      files are deleted first; if that is not enough, the worker stops claiming tasks until
+      space is back.
+
+    The outbox (finished results waiting to upload) is never touched. Files in use can't be
+    deleted on Windows and are skipped. Cached files count as "used" when a task reads them
+    (halo/tess.py refreshes their modification time on a cache hit).
+    """
+
+    SKIP = ("outbox",)
+
+    def __init__(self, cache_dir, max_gb=20.0, min_free_gb=10.0):
+        self.cache_dir = Path(cache_dir)
+        self.max_bytes = max(0.0, float(max_gb)) * 2**30
+        self.min_free = max(0.0, float(min_free_gb)) * 2**30
+        self.low = False          # True while free space is below min_free even after eviction
+        self.last_size = 0
+
+    def free_bytes(self):
+        try:
+            return shutil.disk_usage(self.cache_dir).free
+        except OSError:
+            return float("inf")
+
+    def _files(self):
+        out = []
+        for root, dirs, files in os.walk(self.cache_dir):
+            if Path(root) == self.cache_dir:
+                dirs[:] = [d for d in dirs if d not in self.SKIP]
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            for f in files:
+                if f.endswith((".part", ".lock")):
+                    continue
+                fp = os.path.join(root, f)
+                try:
+                    st = os.stat(fp)
+                except OSError:
+                    continue
+                out.append((st.st_mtime, st.st_size, fp))
+        return out
+
+    def enforce(self):
+        """Trim the cache; returns bytes deleted. Sets ``self.low``."""
+        files = self._files()
+        size = sum(f[1] for f in files)
+        free = self.free_bytes()
+        need = max(size - self.max_bytes * 0.9 if size > self.max_bytes else 0.0,
+                   (self.min_free + 2**30) - free if free < self.min_free else 0.0)
+        freed = 0
+        if need > 0:
+            for _, sz, fp in sorted(files):              # oldest first
+                if freed >= need:
+                    break
+                try:
+                    os.remove(fp)
+                    freed += sz
+                except OSError:                            # in use (Windows) or already gone
+                    pass
+            if freed:
+                log(f"disk: freed {freed / 2**30:.2f} GB of cache (cache {size / 2**30:.1f} GB, "
+                    f"limit {self.max_bytes / 2**30:.0f} GB; free {free / 2**30:.1f} GB, minimum {self.min_free / 2**30:.0f} GB)")
+        self.last_size = size - freed
+        low = self.free_bytes() < self.min_free
+        if low != self.low:
+            log(f"disk: free space {'below' if low else 'back above'} {self.min_free / 2**30:.0f} GB: "
+                f"{'not taking new tasks' if low else 'taking tasks again'}")
+        self.low = low
+        return freed
+
+
 # ---------------------------------------------------------------- task execution (child process)
 
 def _child_init(gpu_index):
@@ -125,11 +202,24 @@ def run_task(task, cache_dir, outbox, coord_url, token, job_config):
     try:
         res = resolve(task["kind"])(task["payload"], ctx)
     except Exception as e:
+        if isinstance(e, OSError) and e.errno == errno.ENOSPC:
+            raise                     # not the task's fault: the parent hands it back
         rec = {"task_id": tid, "error": traceback.format_exc(), "retryable": not isinstance(e, PermanentError)}
         _atomic_write(Path(outbox) / f"{tid}.fail.json", json.dumps(rec).encode())
         return tid, False
     runtime = time.time() - t0
     tmp = Path(outbox) / f"{tid}.zip.tmp"
+    try:
+        _write_bundle(tmp, res, runtime)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise                         # the parent sees it and hands the task back (disk full)
+    os.replace(tmp, Path(outbox) / f"{tid}.zip")
+    return tid, True
+
+
+def _write_bundle(tmp, res, runtime):
+    import pyarrow.parquet as pq
     with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as z:
         if res.table is not None:
             import io
@@ -141,8 +231,6 @@ def run_task(task, cache_dir, outbox, coord_url, token, job_config):
         z.writestr("summary.json", json.dumps(summary, default=_json_default))
         for name, data in res.files.items():
             z.writestr(f"files/{name}", data)
-    os.replace(tmp, Path(outbox) / f"{tid}.zip")
-    return tid, True
 
 
 def _atomic_write(path, data):
@@ -168,7 +256,8 @@ def _json_default(x):
 
 class Worker:
     def __init__(self, coordinator_url, slots=None, gpu="auto", cache_dir=None, name=None,
-                 kinds=None, exit_when_idle=None, auto_update=False, claim_interval=2.0):
+                 kinds=None, exit_when_idle=None, auto_update=False, claim_interval=2.0,
+                 cache_max_gb=None, min_free_gb=None):
         self.coord = Coordinator(coordinator_url)
         self.hostname = socket.gethostname()
         self.worker_id = f"{self.hostname}-{name}" if name else self.hostname
@@ -181,6 +270,11 @@ class Worker:
         self.cache_dir = Path(cache_dir or os.environ.get("LMC_CACHE_DIR", Path.home() / ".cache" / "lmc-transits"))
         self.outbox = self.cache_dir / "outbox" / self.worker_id
         self.outbox.mkdir(parents=True, exist_ok=True)
+        self.disk = DiskGuard(
+            self.cache_dir,
+            cache_max_gb if cache_max_gb is not None else float(os.environ.get("LMC_CACHE_MAX_GB", 20)),
+            min_free_gb if min_free_gb is not None else float(os.environ.get("LMC_MIN_FREE_GB", 10)))
+        self.last_disk_check = 0.0
         (self.outbox / "rejected").mkdir(exist_ok=True)
         self.kinds = kinds or list(HANDLERS)
         self.exit_when_idle = exit_when_idle
@@ -218,7 +312,10 @@ class Worker:
                 "load": os.getloadavg()[0] if hasattr(os, "getloadavg") else None,
                 "running": len(self.running), "done": self.done, "failed": self.failed,
                 "draining": self.draining, "outbox": len(list(self.outbox.glob("*.zip"))),
-                "cache_gb": round(dir_size(self.cache_dir) / 2**30, 2) if time.time() % 600 < 30 else None,
+                "cache_gb": round(self.disk.last_size / 2**30, 2),
+                "cache_max_gb": round(self.disk.max_bytes / 2**30, 1),
+                "disk_free_gb": round(self.disk.free_bytes() / 2**30, 1),
+                "disk_low": self.disk.low,
                 "gpu": gpu_stats() if self.n_gpu else None}
 
     # -- loops
@@ -299,12 +396,18 @@ class Worker:
             while not self.stop_now:
                 self.flush_outbox()
                 self._reap_finished()
+                if time.time() - self.last_disk_check > 60:
+                    self.last_disk_check = time.time()
+                    try:
+                        self.disk.enforce()
+                    except Exception as e:      # never let housekeeping stop the worker
+                        log(f"disk check failed: {e}")
                 if self.draining and not self.running:
                     break
                 free_cpu = self.n_cpu - sum(1 for _, _, g in self.running.values() if g is None)
                 busy_gpu = {g for _, _, g in self.running.values() if g is not None}
                 free_gpu = [i for i in range(self.n_gpu) if i not in busy_gpu]
-                if not self.draining and (free_cpu > 0 or free_gpu):
+                if not self.draining and not self.disk.low and (free_cpu > 0 or free_gpu):
                     try:
                         tasks = self.coord.claim(self.worker_id, self.kinds, free_cpu, len(free_gpu))
                     except Unavailable as e:
@@ -375,10 +478,21 @@ class Worker:
         for tid, (fut, task, _) in finished:
             try:
                 _, ok = fut.result()
+            except OSError as e:
+                if e.errno != errno.ENOSPC:
+                    ok = self._record_failure(tid)
+                else:
+                    # Disk full: not the task's fault. Hand it back (no attempt used up), free
+                    # cache space, and pause claiming if that's not enough.
+                    log(f"disk full while running {tid}: handing it back")
+                    try:
+                        self.coord.release([tid], self.worker_id)
+                    except Exception:
+                        pass        # its lease will expire and it will be requeued
+                    self.disk.enforce()
+                    continue
             except Exception:   # the child process died (OOM, segfault): record a retryable failure
-                ok = False
-                rec = {"task_id": tid, "error": traceback.format_exc(), "retryable": True}
-                _atomic_write(self.outbox / f"{tid}.fail.json", json.dumps(rec).encode())
+                ok = self._record_failure(tid)
             if ok:
                 self.done += 1
                 log(f"finished {task['kind']} {tid}")
@@ -388,10 +502,22 @@ class Worker:
         if finished:
             self.flush_outbox()
 
+    def _record_failure(self, tid):
+        """Queue a retryable failure record; if even that can't be written, report it directly."""
+        rec = {"task_id": tid, "error": traceback.format_exc(), "retryable": True}
+        try:
+            _atomic_write(self.outbox / f"{tid}.fail.json", json.dumps(rec).encode())
+        except OSError:
+            try:
+                self.coord.fail(tid, self.worker_id, rec["error"], True)
+            except Exception:
+                pass        # the lease expires and the task is requeued
+        return False
+
 
 def main(args):
     w = Worker(args.coordinator, slots=args.slots, gpu=args.gpu, cache_dir=args.cache_dir, name=args.name,
                kinds=args.kinds.split(",") if args.kinds else None, exit_when_idle=args.exit_when_idle,
-               auto_update=args.auto_update)
+               auto_update=args.auto_update, cache_max_gb=args.cache_max_gb, min_free_gb=args.min_free_gb)
     return w.run()
 

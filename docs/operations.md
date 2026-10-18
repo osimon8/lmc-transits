@@ -78,9 +78,14 @@ Any machine can be a worker. Requirements:
 - it is on the tailnet (Tailscale running and logged in to the same account), so
   `curl http://100.115.244.62:8770/dist/info` works from it;
 - it has the token;
-- it has a few GB of free disk for the download cache (TESS light curves are ~1–3 MB
-  each; a full Track A pass downloads ~114k of them, but each worker only fetches what
-  it processes);
+- it has some free disk for the download cache. TESS light curves are ~0.2–2 MB each,
+  and the TESScut pixel cutouts that vetting downloads are 10–30 MB each; orion's cache
+  reached 218 GB after a night of vetting. **The cache is capped**: by default it is
+  trimmed to 20 GB, least recently used first, and the worker keeps at least 10 GB of the
+  disk free, pausing new tasks if it can't. Change this with `--cache-max-gb` and
+  `--min-free-gb` (or `LMC_CACHE_MAX_GB` / `LMC_MIN_FREE_GB`). `--cache-max-gb 0` keeps
+  nothing between tasks, which costs re-downloads. The dashboard's Workers table shows
+  each worker's free disk and cache size;
 - for GPU use, an NVIDIA GPU with a driver new enough for CUDA 12 (`nvidia-smi` works).
   The bootstrap scripts detect this and install the `[gpu]` extra (CuPy).
 
@@ -167,6 +172,13 @@ To start it at login: Task Scheduler → Create Task → Triggers: *At log on* �
 *Run whether user is logged on or not* if you want it to run without a session.
 An NVIDIA GPU is used automatically. Windows may ask once to allow Python through the
 firewall; outbound access is all it needs, so you can decline inbound.
+
+Disk: the cache lives in `%USERPROFILE%\.cache\lmc-transits` (light curves in `tess\`,
+pixel cutouts in `tesscut\`), capped at 20 GB with 10 GB kept free by default. For a
+tighter budget, add e.g. `--cache-max-gb 5 --min-free-gb 30` to the worker arguments (the
+command above and the Task Scheduler action). The cache can be deleted at any time while
+the worker is stopped; it only costs re-downloads. Ran out of disk on 2026-10-18 before
+the cap existed.
 
 For overnight runs, stop the PC from sleeping: Settings → System → Power & battery →
 Screen and sleep → *When plugged in, put my device to sleep after*: **Never** (the screen

@@ -29,6 +29,7 @@ null job and is added afterwards by ``halo.jobs.vet_report``.
 from __future__ import annotations
 
 import io
+import os
 import time
 from dataclasses import dataclass
 
@@ -529,7 +530,12 @@ def pixel_test(tic, ra, dec, gaia_target, neighbours, sector_list, period, t0, d
     coord = SkyCoord(ra * u.deg, dec * u.deg)
     for sector in sector_list[:cfg.max_pixel_sectors]:
         path = cache_dir / "tesscut" / f"tic{tic}_s{sector:03d}_{cfg.cutout_size}.fits"
-        if not path.exists():
+        if path.exists():
+            try:
+                os.utime(path)        # "recently used", for the worker's cache trimming
+            except OSError:
+                pass
+        else:
             hl = tesscut(coord, cfg.cutout_size, sector, cache_dir, log)
             if not hl:
                 continue        # no cutout exists for this sector (e.g. off-chip): genuinely no data
