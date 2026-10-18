@@ -390,7 +390,7 @@ def main(argv=None):
     x = hs.add_parser("null", help="submit the null-test twin of a search job (inverted light curves)")
     x.add_argument("--real-job", default="halo-search-v1")
     x.add_argument("--job", help="default <real-job>-null-<mode>")
-    x.add_argument("--mode", choices=["invert"], default="invert")
+    x.add_argument("--mode", choices=["invert", "scramble"], default="invert")
     x.add_argument("--inventory-job", default="halo-inventory-v2")
     x.set_defaults(fn=cmd_halo_null)
     x = hs.add_parser("vet", help="submit deep vetting of a search job's candidates (needs `halo known` first)")
