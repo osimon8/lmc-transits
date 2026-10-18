@@ -73,6 +73,28 @@ Progress, mean task time, ETA at the current rate, the job's config (fixed for i
 lifetime), running tasks with their worker and start time, failures with full
 tracebacks, and tasks waiting to retry.
 
+## Shortlist (`#/shortlist`)
+
+The candidates that survived every check so far: in no catalogue, and no vetting test
+failed (`known` = new or known_host, `vet` = pass or warn).
+- **Funnel at the top:**
+  - search candidates → not explained by any catalogue → survived vetting and the null
+    test;
+  - what removed candidates at each stage (by known status, and by first failed test);
+  - a note while the null test is still running.
+- **One card per candidate**, the cleanest first, then by SNR:
+  - period, depth, duration, SNR, size if dark, sectors;
+  - its **doubts** (every warning, in plain words, with the measured reason);
+  - what's **in its favour** (every passed test) and what couldn't be tested;
+  - thumbnails of the light-curve figure, the per-transit plot and the difference
+    images;
+  - **Full details** opens the candidate drawer.
+- **Already-known signals we recovered:** TOIs, community candidates and known false
+  positives found by the search, with their vetting outcome. This shows whether the
+  tests behave on known objects.
+
+The Overview has a *Shortlist* card with the current count.
+
 ## Results (`#/candidates`)
 
 Every non-noise result: candidates, likely eclipsing binaries, signals with too few

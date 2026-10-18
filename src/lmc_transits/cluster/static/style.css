@@ -192,3 +192,22 @@ table.cfg td { vertical-align: top; font-size: 12.5px; }
 .guide.doc table { font-size: 13px; }
 .guide.doc pre, .guide.doc code { font-size: 12.5px; }
 .guide.doc h1 { font-size: 24px; } .guide.doc h2 { margin-top: 26px; }
+
+/* ---------------------------------------------------------------- shortlist */
+.card.hi { border-color: var(--accent); }
+.funnel { margin-top: 12px; }
+.fstage { position: relative; display: grid; grid-template-columns: 70px 1fr; gap: 12px; align-items: center; padding: 10px 12px; margin: 6px 0; border-radius: 6px; overflow: hidden; }
+.fstage .fbar { position: absolute; left: 0; top: 0; bottom: 0; background: color-mix(in srgb, var(--accent) 16%, transparent); z-index: 0; }
+.fstage > div:not(.fbar) { position: relative; z-index: 1; }
+.fstage .fnum { font-size: 26px; font-weight: 700; text-align: right; }
+.scard .shead { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.scard .rank { color: var(--muted); font-weight: 700; }
+.sfacts { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin: 14px 0; }
+.sfacts .k { color: var(--muted); font-size: 12px; } .sfacts .v { font-size: 18px; font-weight: 600; }
+@media (max-width: 800px) { .sfacts { grid-template-columns: repeat(3, 1fr); } }
+ul.doubts, ul.good { margin: 6px 0 8px 18px; padding: 0; font-size: 13.5px; } ul.doubts li { margin-bottom: 6px; }
+ul.good li::marker { color: var(--ok); } ul.doubts li::marker { color: var(--warn); }
+.sthumbs { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+.sthumbs figure { margin: 0; flex: 1 1 260px; max-width: 420px; }
+.sthumbs img { width: 100%; border: 1px solid var(--border); border-radius: 4px; background: #fff; }
+.sthumbs figcaption { font-size: 12px; color: var(--muted); }

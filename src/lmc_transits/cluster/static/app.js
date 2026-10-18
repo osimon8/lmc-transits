@@ -64,6 +64,7 @@ const routes = [
   [/^#\/candidates$/, candidates, "candidates"],
   [/^#\/sky(?:\/([^/]+))?(?:\/(\d+))?(?:\/(globe|inside|galaxy))?$/, skyPage, "sky"],
   [/^#\/guide(?:\/([A-Za-z0-9._-]+))?$/, guidePage, "guide"],
+  [/^#\/shortlist$/, shortlistPage, "shortlist"],
 ];
 function route() {
   clearInterval(timer);
@@ -77,7 +78,7 @@ function route() {
       current = () => fn(...m.slice(1).map((x) => (x === undefined ? undefined : decodeURIComponent(x))));
       current();
       // pages that poll on their own (or shouldn't be re-rendered under the user) are excluded
-      if (fn !== candidates && fn !== skyPage && fn !== guidePage) timer = setInterval(() => current(), 5000);
+      if (fn !== candidates && fn !== skyPage && fn !== guidePage && fn !== shortlistPage) timer = setInterval(() => current(), 5000);
       return;
     }
   }
@@ -167,6 +168,7 @@ async function overview() {
     <div class="card"><div class="k">Tasks done</div><div class="v">${int(t.done || 0)}</div><div class="s" style="${t.failed ? "color:var(--bad)" : ""}">${int(t.failed || 0)} failed</div></div>
     <div class="card"><div class="k">Stars searched, 24 h</div><div class="v">${int(objs24)}</div><div class="s">across all jobs</div></div>
     <div class="card"><div class="k">Candidates</div><div class="v">${int(cands)}</div><div class="s"><a href="#/candidates">review →</a></div></div>
+    <div class="card hi"><div class="k">Shortlist</div><div class="v" id="ov-short">…</div><div class="s"><a href="#/shortlist">survived every check →</a></div></div>
   </div>
   ${nowRunning(d.jobs)}
   <div class="panel"><h2>Jobs</h2>${d.jobs.length ? `<table><thead><tr><th>Job</th><th>Status</th><th>Progress</th><th>Results</th><th></th></tr></thead><tbody>${d.jobs.map((j) => jobRow(j, admin)).join("")}</tbody></table>` : '<div class="empty">No jobs yet. Submit one with <span class="mono">lmc halo …</span> or <span class="mono">lmc sim submit</span>.</div>'}</div>
@@ -177,6 +179,7 @@ async function overview() {
   </div>`;
   $("#view").innerHTML = html;
   drawThroughput(d.throughput);
+  shortlistCount().then((n) => { const el = $("#ov-short"); if (el) el.textContent = n == null ? "–" : int(n); });
 }
 
 // What the cluster is doing right now, in words.
@@ -627,6 +630,133 @@ async function skyPage(job, sid, mode) {
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("#drawer").classList.add("hidden"); });
 
 renderAuth();
+// ---------------------------------------------------------------- shortlist
+const SEARCH_JOB = "halo-search-v1";
+const UNEXPLAINED = ["new", "known_host"];
+const ALREADY_KNOWN = ["known_planet", "toi", "known_pc", "known_fp"];
+
+async function allCandidates() {
+  const d = await api(`/api/results?job=${SEARCH_JOB}&disposition=candidate&limit=2000`);
+  return d.rows;
+}
+const lcFirst = (t) => t.charAt(0).toLowerCase() + t.slice(1);
+const isShort = (r) => UNEXPLAINED.includes(r.known) && (r.vet === "pass" || r.vet === "warn");
+
+async function shortlistCount() {
+  try {
+    const [p, w, h1, h2] = await Promise.all(["known=new&vet=pass", "known=new&vet=warn", "known=known_host&vet=pass", "known=known_host&vet=warn"]
+      .map((q) => api(`/api/results?job=${SEARCH_JOB}&disposition=candidate&limit=1&${q}`)));
+    return p.total + w.total + h1.total + h2.total;
+  } catch { return null; }
+}
+
+// Short, plain-language phrasing of a test outcome for the cards.
+const DOUBT = {
+  shape: "V-shaped dip (typical of a grazing eclipsing binary)",
+  gaia_rv: "Gaia sees signs of a companion star",
+  pixels: "pixel images not fully centred on the target",
+  neighbours: "nearby stars could produce the dip",
+  aperture: "dip somewhat deeper in a larger aperture",
+  events: "individual transits not fully consistent",
+  halves: "first and second half of the data disagree",
+  null: "noise produces some signals like this",
+  ztf: "ZTF ground-based data ambiguous",
+  centroid: "light centre shifts in transit",
+};
+const STRENGTH = {
+  events: "transits consistent and away from data gaps", halves: "seen in both halves of the data",
+  shape: "flat-bottomed, planet-like shape", aperture: "same depth in small and large apertures",
+  centroid: "no centroid shift", pixels: "pixel images put the dip on the target",
+  gaia_rv: "no sign of a stellar companion in Gaia", ztf: "ZTF (ground-based, 1″ pixels) sees the dip on the target",
+  null: "noise rarely produces signals like this", neighbours: "no neighbour bright enough to fake it",
+};
+
+function funnelHTML(rows) {
+  const total = rows.length;
+  const unexpl = rows.filter((r) => UNEXPLAINED.includes(r.known));
+  const vetted = unexpl.filter((r) => r.vet);
+  const short = rows.filter(isShort);
+  const firstFail = {};
+  for (const r of unexpl) {
+    const f = ((r.vet_detail || {}).tests || []).find((t) => t.verdict === "fail");
+    if (f) firstFail[f.test] = (firstFail[f.test] || 0) + 1;
+  }
+  const knownCount = {};
+  for (const r of rows) if (!UNEXPLAINED.includes(r.known)) knownCount[r.known || "unchecked"] = (knownCount[r.known || "unchecked"] || 0) + 1;
+  const stage = (n, label, sub, w) => `<div class="fstage"><div class="fbar" style="width:${Math.max(4, 100 * w)}%"></div>
+    <div class="fnum">${int(n)}</div><div><b>${label}</b><div class="muted">${sub}</div></div></div>`;
+  const reasons = Object.entries(firstFail).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${esc(lcFirst(VET_TEST[k] || k))}`).join(" · ");
+  const kn = Object.entries(knownCount).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${esc(KNOWN_LABEL[k] || k)}`).join(" · ");
+  return `<div class="funnel">
+    ${stage(total, "Candidates from the search", "periodic, transit-like dips at SNR ≥ 9 among 20,961 halo stars", 1)}
+    ${stage(unexpl.length, "Not explained by any catalogue", `removed: ${kn}`, unexpl.length / total)}
+    ${stage(short.length, "Survived deep vetting and the null test", `removed (first failed test): ${reasons || "–"}${vetted.length < unexpl.length ? ` · ${unexpl.length - vetted.length} not vetted yet` : ""}`, short.length / total)}
+  </div>`;
+}
+
+function shortCard(r, i) {
+  const x = r.extra || {}, vd = r.vet_detail || {};
+  const tests = vd.tests || [];
+  const doubts = tests.filter((t) => t.verdict === "warn");
+  const good = tests.filter((t) => t.verdict === "pass");
+  const imgs = [];
+  if (r.plot) imgs.push([`/api/files/${encodeURIComponent(r.job_id)}/${encodeURIComponent(r.plot)}`, "Light curve and fold"]);
+  for (const f of vd.files || []) imgs.push([`/api/files/${encodeURIComponent(vd.vet_job)}/${encodeURIComponent(f)}`, f.includes("pixels") ? "Pixel difference images" : "Individual transits"]);
+  return `<div class="panel scard">
+    <div class="shead">
+      <div><span class="rank">#${i + 1}</span> <b class="mono">TIC ${esc(x.tic || r.object_id)}</b> ${vetPill(r.vet)} ${knownPill(r.known)}
+        <div class="muted">${esc(x.population || "unclassified")} halo star · T = ${num(x.Tmag, 1)} · ${x.Teff ? `${int(Math.round(x.Teff))} K` : ""} · R★ = ${num(x.rad, 2)} R<sub>☉</sub></div></div>
+      <button class="btn" data-open="${i}">Full details →</button>
+    </div>
+    <div class="sfacts">
+      <div><div class="k">Period</div><div class="v">${num(r.period, 4)} d</div></div>
+      <div><div class="k">Depth</div><div class="v">${num(r.depth * 100, 2)}%</div></div>
+      <div><div class="k">Duration</div><div class="v">${num(r.duration * 24, 1)} h</div></div>
+      <div><div class="k">SNR</div><div class="v">${num(r.snr, 1)}</div></div>
+      <div><div class="k">Size if dark</div><div class="v">${x.rp_rjup != null ? `${num(x.rp_rjup, 2)} R<sub>J</sub>` : "–"}</div></div>
+      <div><div class="k">Sectors</div><div class="v">${int(x.n_sectors)}</div></div>
+    </div>
+    <div class="grid two" style="gap:14px">
+      <div><b>Doubts</b>${doubts.length ? `<ul class="doubts">${doubts.map((t) => `<li><b>${esc(DOUBT[t.test] || t.test)}</b><div class="muted">${esc(t.reason)}</div></li>`).join("")}</ul>` : '<div class="muted">none</div>'}</div>
+      <div><b>In its favour</b>${good.length ? `<ul class="good">${good.map((t) => `<li>${esc(STRENGTH[t.test] || t.test)}</li>`).join("")}</ul>` : '<div class="muted">–</div>'}
+        <div class="muted" style="font-size:12px">Not testable here: ${tests.filter((t) => t.verdict === "n/a").map((t) => esc(lcFirst(VET_TEST[t.test] || t.test))).join(", ") || "–"}</div></div>
+    </div>
+    <div class="sthumbs">${imgs.map(([u, cap]) => `<figure><a href="${u}" target="_blank"><img src="${u}" loading="lazy" alt="${esc(cap)}"></a><figcaption>${esc(cap)}</figcaption></figure>`).join("")}</div>
+  </div>`;
+}
+
+async function shortlistPage() {
+  $("#view").innerHTML = '<div class="panel muted">loading…</div>';
+  let rows;
+  try { rows = await allCandidates(); } catch (e) { $("#view").innerHTML = `<div class="panel">${esc(e.message)}</div>`; return; }
+  let null_ = null;
+  try { null_ = await api(`/api/jobs/${SEARCH_JOB}-null-invert`); } catch {}
+  const nullNote = null_ && (null_.counts.done || 0) < null_.total
+    ? `<div class="note">The null test is still running (${int(null_.counts.done)} / ${int(null_.total)} stars). Its verdicts, and so this list, can still change.</div>` : "";
+  const short = rows.filter(isShort).sort((a, b) => (a.vet === b.vet ? b.snr - a.snr : a.vet === "pass" ? -1 : 1));
+  const known = rows.filter((r) => ALREADY_KNOWN.includes(r.known)).sort((a, b) => b.snr - a.snr);
+  $("#view").innerHTML = `
+  <div class="panel">
+    <h2>Shortlist: candidates that survived every check so far</h2>
+    <p>Signals that no catalogue explains and that failed none of the vetting tests. <b>None of these is a confirmed planet.</b> Each still has the doubts listed on its card. The next steps (statistical validation, submission as a community TOI, ground-based follow-up) are in <a href="#/guide/vetting">the vetting guide</a>; every rejected candidate and the reason is in <a href="#/guide/candidates">the ledger</a>.</p>
+    ${nullNote}
+    ${funnelHTML(rows)}
+  </div>
+  ${short.length ? short.map(shortCard).join("") : '<div class="panel empty">No candidate has survived every check yet.</div>'}
+  <div class="panel"><h2>Already-known signals we recovered</h2>
+    <p class="muted">Not discoveries, but a check on the pipeline: these were found by the search and are already catalogued as TESS Objects of Interest, community candidates or false positives. How they fare in vetting shows whether the tests behave.</p>
+    <table><thead><tr><th>Object</th><th>Known as</th><th>Period</th><th>Depth</th><th>SNR</th><th>Vetting</th><th>Main doubt or failure</th></tr></thead><tbody>
+    ${known.map((r, i) => {
+      const m = ((r.known_detail || {}).matches || []).find((x) => x.relation === "same" && x.ratio) || {};
+      const t = ((r.vet_detail || {}).tests || []).find((x) => x.verdict === "fail") || ((r.vet_detail || {}).tests || []).find((x) => x.verdict === "warn");
+      return `<tr class="click" data-k="${i}"><td class="mono">TIC ${esc(r.object_id)}</td><td>${knownPill(r.known)} ${esc(m.name || "")} ${m.disposition ? `<span class="muted">(${esc(m.disposition)})</span>` : ""}</td>
+        <td>${num(r.period, 4)} d</td><td>${num(r.depth * 100, 2)}%</td><td>${num(r.snr, 1)}</td><td>${vetPill(r.vet)}</td><td class="muted">${t ? esc(t.reason) : "–"}</td></tr>`;
+    }).join("")}</tbody></table>
+  </div>`;
+  document.querySelectorAll("button[data-open]").forEach((b) => (b.onclick = () => showResult(short[+b.dataset.open])));
+  document.querySelectorAll("tr[data-k]").forEach((tr) => (tr.onclick = () => showResult(known[+tr.dataset.k])));
+}
+
 // ---------------------------------------------------------------- guide
 async function guidePage(doc) {
   if (doc) {

@@ -10,6 +10,87 @@ numbers remain reproducible.
 
 ---
 
+## 2026-10-18 early: null test complete, ZTF check, final vetting report
+
+**Jobs:**
+- `halo-search-v1-null-invert` finished: 20,961 stars, 0 failures (139 earlier failures
+  from the `code_version` bug were retried).
+- ZTF check (`lmc halo ztf`) of all 323 candidates.
+- `lmc halo vet-report` rebuilt every verdict; ledger regenerated
+  ([candidates.md](candidates.md)).
+
+**Null test** (`jobs/halo-search-v1/null_test.csv`). The inverted light curves produced
+**316 "candidates"** against the real search's **323**. Outside the period pile-ups, by
+SNR and period:
+
+| | Real | Null (noise) |
+|---|---|---|
+| SNR 9–10 | 48 | 48 |
+| SNR 10–12 | 35 | 45 |
+| SNR 12–15 | 19 | 14 |
+| SNR 15–30 | 25 | 18 |
+| SNR ≥ 30 | 18 | 10 |
+| P 0.5–1 d | 50 | 49 |
+| P 1–2 d | 19 | 7 |
+| P 2–5 d | 27 | 8 |
+| P 5–10 d | 12 | 12 |
+| P 10–15.2 d | 4 | 4 |
+| P 15.2–20 d | 33 | 55 |
+
+Real signals clearly outnumber noise only at 1–5 days and at high SNR. Below SNR ~12,
+and at periods under a day or over 15 days, the candidate list is consistent with being
+entirely noise. A future search should use a higher threshold there (or this
+reliability as a weight); see [vetting.md](vetting.md).
+
+**ZTF check:** 21 fail, 3 pass, 3 warn, 296 n/a.
+- **n/a:** 96 south of ZTF's sky, about 35 saturated, the rest too shallow for ZTF.
+- **Validation:**
+  - **TOI-6342.01:** ZTF sees the dip on the target (3.67% vs TESS 3.19%).
+  - **TIC 165795980** (the strongest unexplained candidate before ZTF): the dip is on
+    Gaia DR3 902190526573373184, a G = 15.1 star 4.7″ away, which dips 7.1% (SNR 37) while
+    the target stays flat (−0.02% ± 0.14%). This confirms what rule 8 above had flagged.
+    **It's an eclipsing binary on the neighbour.**
+- **ZTF rule changes** (each prompted by implausible results on the first run):
+  - a comparison-star correction for frame-level zero-point errors (in TIC 23542737's
+    field, every star "dipped" at the same epochs);
+  - verdicts from the fold at the TESS ephemeris only (the refinement grid found
+    spurious dips);
+  - depth-consistency requirements;
+  - an n/a when the target *brightens* significantly at the ephemeris (unreliable
+    photometry).
+
+**Final funnel** (unexplained = `new` or `known_host`):
+
+| Stage | Left |
+|---|---|
+| search candidates | 323 |
+| not explained by any catalogue | 114 |
+| survive deep vetting incl. ZTF | 10 |
+| survive the null test | **4** |
+
+Of the 104 removed by deep vetting, the first failed test was:
+- pixels: 67 (the dip is on another star);
+- events: 13;
+- ZTF: 11;
+- aperture: 9;
+- Gaia RVs: 2;
+- centroid: 2.
+
+**Shortlist (4, all with warnings, none passing cleanly):**
+- **TIC 241263685:** SNR 71, P = 2.697 d, 2.2%, 1.9 R_J.
+  - ZTF sees the dip on the target, consistent with the pixel test.
+  - But it is V-shaped and RUWE 6.7 suggests a companion: probably a grazing eclipsing
+    binary, possibly in a triple.
+- **TIC 291807310:** SNR 15.5, P = 4.021 d, 0.46%, 0.58 R_J (Saturn-sized) on an accreted
+  halo star.
+  - The difference-image centroid sits 10″ ± 2″ off the target; a G = 13.1 star 11″
+    away could produce it.
+  - South of ZTF's sky, so ATLAS would be the ground-based check.
+- **TIC 354203422:** SNR 10, P = 0.500 d. Its own inverted light curve gives a stronger
+  signal (SNR 12.3): weak.
+- **TIC 1735640:** SNR 9.1, P = 1.811 d, 0.31%. Bin reliability 0.75; too faint for the
+  pixel test.
+
 ## 2026-10-17 night: null test (running) and deep vetting of halo-search-v1
 
 **Jobs:**
