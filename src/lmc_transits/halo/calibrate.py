@@ -230,8 +230,9 @@ def ztf(log=print, workers=6):
         g, c = p["gaia"], p["cand"]
         sid = int(p["star"]["source_id"])
         dt = 5.5
-        mv = lambda r: (float(r["ra"]) + (r.get("pmra") or 0) * dt / 3.6e6 / np.cos(np.radians(r["dec"])),
-                        float(r["dec"]) + (r.get("pmdec") or 0) * dt / 3.6e6)
+        pm = lambda v: float(v) if v is not None and np.isfinite(v) else 0.0   # NaN is truthy: `or 0` let it through
+        mv = lambda r: (float(r["ra"]) + pm(r.get("pmra")) * dt / 3.6e6 / np.cos(np.radians(r["dec"])),
+                        float(r["dec"]) + pm(r.get("pmdec")) * dt / 3.6e6)
         ra, dec = mv(g)
         near = [n for n in p["neighbours"] if n["sep"] < 30 and n.get("g") is not None and n["g"] < g["g"] + 5][:6]
         neigh = [{**n, "ra": mv(n)[0], "dec": mv(n)[1]} for n in near]

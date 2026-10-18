@@ -889,8 +889,9 @@ def _inject_cube(cube, cube_t, q, wcs, ra, dec, gaia_target, inj):
         return cube
     direct = np.median(cube[good], axis=0)
     year = epoch_year(np.nanmedian(cube_t))
-    st = {k: np.array([v], float) for k, v in (("ra", ra), ("dec", dec), ("pmra", gaia_target.get("pmra") or 0.0),
-                                                 ("pmdec", gaia_target.get("pmdec") or 0.0))}
+    pm = lambda v: float(v) if v is not None and np.isfinite(v) else 0.0   # NaN is truthy: `or 0` let it through
+    st = {k: np.array([v], float) for k, v in (("ra", ra), ("dec", dec), ("pmra", pm(gaia_target.get("pmra"))),
+                                                 ("pmdec", pm(gaia_target.get("pmdec"))))}
     xs, ys = star_pixels(wcs, st, year)
     ny, nx = direct.shape
     dx, dy, sigma = fit_direct(direct, xs, ys, np.array([1.0]))
