@@ -61,6 +61,19 @@ def run(payload, timeout=3600, log=print):
     P, t0, dur = float(cand["period"]), float(cand["t0_btjd"]), float(cand["duration"])
     x = (lc["t"] - t0 + 0.5 * P) % P - 0.5 * P
     z = np.abs(x) < 3 * dur
+    # TRICERATOPS evaluates ~1e6 model draws against every point: pass a binned fold
+    # (~120 bins, as its authors recommend), not tens of thousands of raw points (8-sector
+    # stars ran past an hour).
+    edges = np.linspace(-3 * dur, 3 * dur, 121)
+    k = np.digitize(x[z], edges) - 1
+    yb, xb, eb = [], [], []
+    for i in range(120):
+        m = k == i
+        if m.sum() >= 3:
+            w = 1 / lc["e"][z][m] ** 2
+            yb.append(float(np.sum(w * lc["y"][z][m]) / w.sum()))
+            xb.append(float(np.mean(x[z][m])))
+            eb.append(float(max(1 / np.sqrt(w.sum()), np.std(lc["y"][z][m]) / np.sqrt(m.sum()))))
     # TRICERATOPS models the aperture and neighbours per sector (a TESScut query each); with
     # 8+ sectors that ran past an hour. Four sectors spread over the data are enough for the
     # flux ratios; the folded light curve below still uses every sector.
@@ -68,8 +81,8 @@ def run(payload, timeout=3600, log=print):
     if len(secs) > MAX_TRI_SECTORS:
         secs = [secs[i] for i in np.linspace(0, len(secs) - 1, MAX_TRI_SECTORS).round().astype(int)]
     inp = {"tic": int(star["tic"]), "sectors": secs,
-           "period": P, "depth": float(cand["depth"]), "time": x[z].tolist(), "flux": (1 + lc["y"][z]).tolist(),
-           "flux_err": float(np.median(lc["e"][z]))}
+           "period": P, "depth": float(cand["depth"]), "time": xb, "flux": (1 + np.array(yb)).tolist(),
+           "flux_err": float(np.median(eb))}
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
         json.dump(inp, fh)
         path = fh.name
