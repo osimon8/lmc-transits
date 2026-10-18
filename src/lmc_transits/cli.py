@@ -163,6 +163,14 @@ def cmd_halo_inject(args):
         submit_inject(_coord(args), args.job, stars_per_population=args.stars, planets_per_star=args.planets)
 
 
+def cmd_halo_injectvet(args):
+    from .halo import injectvet
+    if args.report:
+        injectvet.report(_coord(args))
+    else:
+        injectvet.submit(_coord(args), n=args.n)
+
+
 def cmd_halo_calibrate(args):
     from .halo import calibrate
     if args.report:
@@ -335,6 +343,10 @@ def main(argv=None):
     x.add_argument("--planets", type=int, default=4, help="synthetic planets per star")
     x.add_argument("--report", action="store_true")
     x.set_defaults(fn=cmd_halo_inject)
+    x = hs.add_parser("inject-vet", help="injection-recovery of the vetting: synthetic planets through every test; --report")
+    x.add_argument("--n", type=int, default=300)
+    x.add_argument("--report", action="store_true")
+    x.set_defaults(fn=cmd_halo_injectvet)
     x = hs.add_parser("calibrate", help="run search + vetting on TOIs with known answers (re-run after the inventory); --report")
     x.add_argument("--report", action="store_true", help="error rates of the search and of each vetting test")
     x.set_defaults(fn=cmd_halo_calibrate)

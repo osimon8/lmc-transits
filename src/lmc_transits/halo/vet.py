@@ -162,7 +162,9 @@ def test_events(events, depth, dur):
     n_neg = int(np.sum(d < 0))
     nums = dict(n_events=len(d), chi2=chi2, dof=dof, p=p, scatter_frac=frac_rms, n_near_gaps=int(near.sum()),
                 snr_events=snr_all, snr_clean=snr_clean, n_negative=n_neg)
-    if clean.sum() < 2 or snr_clean < 5:
+    # A weak signal has a low clean-transit SNR anyway: fail only if dropping the transits next
+    # to gaps costs a big part of the signal.
+    if clean.sum() < 2 or (snr_clean < 5 and snr_clean < 0.6 * snr_all):
         return _verdict("events", "fail", f"signal relies on transits next to data gaps: SNR {snr_clean:.1f} "
                         f"from the {int(clean.sum())} clean transits", **nums), mean
     if p < 1e-3 and frac_rms > 0.5:
@@ -488,7 +490,7 @@ def test_centroid(extras, period, t0, dur, depth):
     offset = shift_px / max(depth, 1e-6) * PIXEL_ARCSEC
     offset_err = float(np.hypot(*e)) / max(depth, 1e-6) * PIXEL_ARCSEC
     nums = dict(shift_px=shift_px, shift_sigma=sig, offset_arcsec=offset, offset_err_arcsec=offset_err, n_sectors=len(s))
-    if sig > 3 and offset > 10:
+    if sig > 4 and offset > 10 and offset > 3 * offset_err:
         return _verdict("centroid", "fail", f"centroid moves in transit ({sig:.1f} sigma): source ~{offset:.0f}\" "
                         f"+- {offset_err:.0f}\" from the target", **nums)
     if offset_err > 30:
@@ -585,9 +587,13 @@ def locate_source(diff, err, xs, ys, sigma):
         r = optimize.least_squares(resid, [xs[j], ys[j]], bounds=([-1, -1], [nx, ny]))
         J = r.jac
         cov = np.linalg.pinv(J.T @ J) * max(2 * r.cost / max(len(d) - 4, 1), 1.0)
-        free = (float(r.x[0]), float(r.x[1]), float(np.sqrt(abs(cov[0, 0]))), float(np.sqrt(abs(cov[1, 1]))))
+        A = np.c_[_psf(nx, ny, r.x[0], r.x[1], sigma).ravel(), np.ones(nx * ny)]
+        cv = np.linalg.pinv(A.T @ (A * w[:, None]))
+        amp = cv @ (A.T @ (w * d))
+        free = (float(r.x[0]), float(r.x[1]), float(np.sqrt(abs(cov[0, 0]))), float(np.sqrt(abs(cov[1, 1]))),
+                float(amp[0] / np.sqrt(cv[0, 0])))           # last: dimming SNR at the fitted position
     except Exception:
-        free = (np.nan, np.nan, np.nan, np.nan)
+        free = (np.nan, np.nan, np.nan, np.nan, np.nan)
     return out, free
 
 
@@ -636,7 +642,8 @@ def tesscut(coord, size, sector, cache_dir, log=print, attempts=5):
         time.sleep(min(120, 10 * 2 ** attempt))
 
 
-def pixel_test(tic, ra, dec, gaia_target, neighbours, sector_list, period, t0, dur, depth, cfg: VetTaskConfig, cache_dir, log=print):
+def pixel_test(tic, ra, dec, gaia_target, neighbours, sector_list, period, t0, dur, depth, cfg: VetTaskConfig, cache_dir, log=print,
+               inject=None):
     """TESScut difference images for the sectors with the most transits. Returns (verdict,
     figure data per sector)."""
     import astropy.units as u
@@ -671,6 +678,8 @@ def pixel_test(tic, ra, dec, gaia_target, neighbours, sector_list, period, t0, d
             cube = np.asarray(d["FLUX"], float)
             q = np.asarray(d["QUALITY"])
             wcs = WCS(h[2].header)
+        if inject:
+            cube = _inject_cube(cube, cube_t, q, wcs, ra, dec, gaia_target, inject)
         res = difference_image(cube_t, cube, q, period, t0, dur)
         if res is None:
             continue
@@ -696,8 +705,12 @@ def pixel_test(tic, ra, dec, gaia_target, neighbours, sector_list, period, t0, d
             pass
         flux_c = rel_flux[cand] * (f_t or 1.0)
         implied = np.where(flux_c > 0, amp / flux_c, np.inf)
-        possible = (implied < 1.0) | (cand == 0)
+        # A source must dim significantly (a brightening or noise lowers chi2 too) and be bright
+        # enough to make the dip with an eclipse shallower than 100%.
+        possible = ((implied < 1.0) & (amp > 3 * aerr)) | (cand == 0)
+        expected = depth * (f_t or 0.0)                 # target's flux in the PSF fit x the light-curve depth
         per_sector.append({"sector": int(sector), "n_events": int(n_ev), "chi2": chi, "amp": amp, "aerr": aerr,
+                           "expected_amp": expected,
                            "xy": (xs + dx, ys + dy),
                            "cand": cand, "possible": possible, "implied_depth": implied, "free": free,
                            "target_xy": (float(xs[0] + dx), float(ys[0] + dy)), "sigma": sigma,
@@ -741,7 +754,23 @@ def pixel_test(tic, ra, dec, gaia_target, neighbours, sector_list, period, t0, d
                 sectors=[s["sector"] for s in per_sector])
     if snr < 4:
         return _verdict("pixels", "n/a", f"difference image too faint to locate the source (SNR {snr:.1f})", **nums), panels
-    displaced = np.isfinite(off_px) and off_px > 3 * off_err_px
+    # Does the target itself dim by as much as the light curve says? (amplitude of its PSF in
+    # the difference image vs depth x its flux in the direct image, combined over sectors)
+    num = den = 0.0
+    for s_ in per_sector:
+        e_, a_, x_ = s_["aerr"][0], s_["amp"][0], s_["expected_amp"]
+        if x_ > 0 and e_ > 0 and np.isfinite(a_):
+            num += a_ * x_ / e_**2
+            den += x_**2 / e_**2
+    tgt_ratio = num / den if den > 0 else np.nan
+    tgt_err = 1 / np.sqrt(den) if den > 0 else np.nan
+    nums["target_dim_ratio"], nums["target_dim_ratio_err"] = tgt_ratio, tgt_err
+    on_target = np.isfinite(tgt_ratio) and tgt_ratio > 0.5 and tgt_ratio > 3 * tgt_err
+    free_snr = float(np.nanmax([s["free"][4] for s in per_sector])) if per_sector else np.nan
+    nums["free_snr"] = free_snr
+    # The fitted source position only means something if the dip is clearly there (noise blobs
+    # in a weak difference image can pull a free centroid anywhere).
+    displaced = np.isfinite(off_px) and off_px > 3 * off_err_px and np.isfinite(free_snr) and free_snr >= 6
     nearest = None
     ps = [s for s in per_sector if np.isfinite(s["free"][0])]
     if ps:
@@ -751,7 +780,13 @@ def pixel_test(tic, ra, dec, gaia_target, neighbours, sector_list, period, t0, d
         nearest = int(np.argmin(np.hypot(x_all - s0["free"][0], y_all - s0["free"][1])))
         nums["nearest_to_centroid"] = str(stars[nearest]["source_id"])
         nums["nearest_to_centroid_sep_arcsec"] = float(stars[nearest].get("sep", 0.0) or 0.0)
-    if displaced and off_px > 0.5 and best != 0 and dchi > 9 and best_sep > 0.5 * PIXEL_ARCSEC:
+    if on_target and best != 0 and dchi > 9:
+        why = ("too close for TESS to separate: the dip may be on either star" if best_sep < UNRESOLVED_ARCSEC
+               else "other variability in the field")
+        return _verdict("pixels", "warn", f"the target dims as the light curve says ({tgt_ratio:.2f} +- {tgt_err:.2f} of the "
+                        f"expected depth), but Gaia DR3 {best_star['source_id']} ({best_sep:.0f}\" away) fits the difference "
+                        f"image better: {why}", **nums), panels
+    if displaced and off_px > 0.5 and best != 0 and dchi > 9 and best_sep > 0.5 * PIXEL_ARCSEC and not on_target:
         near = ""
         if nearest is not None and nearest not in (0, best):
             near = f"; the Gaia star nearest the fitted position is {stars[nearest]['source_id']} ({nums['nearest_to_centroid_sep_arcsec']:.0f}\" away)"
@@ -782,7 +817,10 @@ def pixel_offset_rule(pv):
                     "be sure; ground-based photometry can tell")
     if pv["verdict"] != "warn":
         return pv
-    if off > PIXEL_ARCSEC and off > 5 * err:
+    r, re_ = pv.get("target_dim_ratio"), pv.get("target_dim_ratio_err")
+    if r is not None and re_ is not None and np.isfinite(r) and np.isfinite(re_) and r > 0.5 and r > 3 * re_:
+        return pv                     # the target itself dims as expected: not off-target
+    if off > PIXEL_ARCSEC and off > 5 * err and (pv.get("free_snr") is None or pv.get("free_snr") >= 6):
         pv = dict(pv, verdict="fail", reason=f"difference-image centroid {off:.0f}\" +- {err:.0f}\" from the target: "
                   "the dip is on another star (none of the Gaia stars in the cutout fits it; the source may be "
                   "off the cutout's edge)")
@@ -807,6 +845,32 @@ def pixels_vs_lightcurve(pv, events, snr_lc):
                         f"curve implies ~{expected:.0f}. A systematic in the light-curve pipeline, or the source is "
                         f"outside the cutout")
     return pv
+
+
+def inject_model(t, inj):
+    """Relative flux of an injected transit (limb-darkened model) at times t (BTJD).
+    inj: {period, t0_btjd, p (Rp/R*), a (a/R*), b}."""
+    return transit_model(np.asarray(t, float), inj["t0_btjd"], inj["period"], inj["p"], inj["a"], inj["b"])
+
+
+def _inject_cube(cube, cube_t, q, wcs, ra, dec, gaia_target, inj):
+    """Put an injected on-target transit into a TESScut cube: each frame loses the target's
+    own light (its PSF, scaled to the target's flux in the direct image) times the dip."""
+    good = (q == 0) & np.all(np.isfinite(cube), axis=(1, 2))
+    if good.sum() < 10:
+        return cube
+    direct = np.median(cube[good], axis=0)
+    year = epoch_year(np.nanmedian(cube_t))
+    st = {k: np.array([v], float) for k, v in (("ra", ra), ("dec", dec), ("pmra", gaia_target.get("pmra") or 0.0),
+                                                 ("pmdec", gaia_target.get("pmdec") or 0.0))}
+    xs, ys = star_pixels(wcs, st, year)
+    ny, nx = direct.shape
+    dx, dy, sigma = fit_direct(direct, xs, ys, np.array([1.0]))
+    psf = _psf(nx, ny, xs[0] + dx, ys[0] + dy, sigma)
+    A = np.c_[psf.ravel(), np.ones(nx * ny)]
+    amp = float(np.linalg.lstsq(A, direct.ravel(), rcond=None)[0][0])
+    dip = 1 - inject_model(np.nan_to_num(cube_t), inj)          # fractional loss per frame
+    return cube - dip[:, None, None] * amp * psf[None, :, :]
 
 
 def pixel_figure(tic, panels, verdict):
@@ -1002,13 +1066,22 @@ def tess_vet(payload, ctx):
     star, cand = payload["star"], payload["cand"]
     tic = int(star["tic"])
     P, t0, dur, depth = float(cand["period"]), float(cand["t0_btjd"]), float(cand["duration"]), float(cand["depth"])
+    inj = payload.get("inject")            # injection-recovery of the vetting (see inject_model)
     sectors, extras = [], []
     for s in star["sectors"]:
         path = tess.download(s["uri"], ctx.cache_dir)
         t, f, e = tess.read_lightcurve(path, s["provenance"])
+        if inj:
+            f = f * inject_model(t, inj)
         sectors.append((int(s["sector"]), t, f, e, float(s["exptime"])))
         try:
-            extras.append(read_extra(path, s["provenance"]))
+            ex = read_extra(path, s["provenance"])
+            if inj:
+                m = inject_model(ex["t"], inj)
+                for k in ("sml", "mid", "lag"):          # an on-target dip: same fraction in every aperture
+                    if k in ex:
+                        ex[k] = ex[k] * m
+            extras.append(ex)
         except Exception:
             pass
     lc = prepare(sectors, cfg)
@@ -1058,7 +1131,7 @@ def tess_vet(payload, ctx):
     try:
         pv, panels = pixel_test(tic, gaia.get("ra", star.get("ra")), gaia.get("dec", star.get("dec")),
                                 {"source_id": star.get("source_id"), "pmra": gaia.get("pmra"), "pmdec": gaia.get("pmdec"),
-                                 "g": g_t}, nb, order, P, t0, dur, depth, cfg, ctx.cache_dir, ctx.log)
+                                 "g": g_t}, nb, order, P, t0, dur, depth, cfg, ctx.cache_dir, ctx.log, inject=inj)
     except TesscutUnavailable:
         raise
     except Exception as e:

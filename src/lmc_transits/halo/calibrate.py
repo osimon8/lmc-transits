@@ -31,6 +31,8 @@ from .. import config
 from .known import TOI_URL, _fetch
 
 CALIB = config.DATA_DIR / "halo" / "calib_targets.parquet"
+# v1 was cancelled at 74/643 when injection tests showed three rules rejecting real shallow planets (run log).
+VET_JOB = "calib-vet-v2"
 CLASSES = {"calib_planet": ("CP", "KP"), "calib_fp": ("FP",), "calib_fa": ("FA",)}
 BTJD = 2457000.0
 
@@ -184,9 +186,9 @@ def submit(coord, log=print):
                   description="v2 search of TOIs with known answers (calibration)", log=log)
     coord.post("/api/jobs/calib-search-v2/action", json={"action": "priority", "priority": 4})
     payloads = [_finite_json(p) for p in vet_payloads(log=log)]
-    r = coord.submit("calib-vet-v1", "tess_vet", payloads, description="deep vetting of known TOIs at their catalogued ephemerides",
+    r = coord.submit(VET_JOB, "tess_vet", payloads, description="deep vetting of known TOIs at their catalogued ephemerides",
                      config={"cutout_size": 15, "max_pixel_sectors": 4}, priority=5, max_attempts=4)
-    log(f"calib-vet-v1: {r['submitted']} TOIs ({r['added']} new)")
+    log(f"{VET_JOB}: {r['submitted']} TOIs ({r['added']} new)")
 
 
 # Tests added in steps 2-3 of the hardening plan; the report also shows verdicts without them.
@@ -214,7 +216,7 @@ def ztf(log=print, workers=6):
     from concurrent.futures import ThreadPoolExecutor
 
     from .ground import ztf_test
-    path = config.DATA_DIR / "jobs" / "calib-vet-v1"
+    path = config.DATA_DIR / "jobs" / VET_JOB
     path.mkdir(parents=True, exist_ok=True)
     out = path / "ztf.json"
     done = json.loads(out.read_text()) if out.exists() else {}
@@ -275,8 +277,8 @@ def report(coord, log=print, out=None):
                         "found_as": r["disposition"] if k is not None else None})
     rec = pd.DataFrame(rec)
     # vetting
-    rows = fetch_results(coord, "calib-vet-v1")
-    zp = config.DATA_DIR / "jobs" / "calib-vet-v1" / "ztf.json"
+    rows = fetch_results(coord, VET_JOB)
+    zp = config.DATA_DIR / "jobs" / VET_JOB / "ztf.json"
     ztf_v = json.loads(zp.read_text()) if zp.exists() else {}
     try:
         tab, null_by_tic, ranges, _ = null_stats("halo-search-v2", log=lambda *a: None)
@@ -298,7 +300,7 @@ def report(coord, log=print, out=None):
         row["first_fail"] = next((t for t in REJECT_ORDER if row.get(t) == "fail"), None)
         out_rows.append(row)
     v = pd.DataFrame(out_rows).merge(cal[["source_id", "population", "toi", "fp_kind", "toi_comment"]], on="source_id", how="left")
-    d = config.DATA_DIR / "jobs" / "calib-vet-v1"
+    d = config.DATA_DIR / "jobs" / VET_JOB
     d.mkdir(parents=True, exist_ok=True)
     v.to_parquet(d / "calibration.parquet")
     write_doc(cal, rec, v, out)
