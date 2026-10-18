@@ -138,9 +138,18 @@ def multi_report(search_job="halo-search-v2", job_id=None, log=print):
     res = res[res["disposition"].isin(["candidate", "likely_eb", "insufficient_events"])].copy()
     res["P1"] = res["tic"].map(first["period"])
     res["ratio"] = res["period"] / res["P1"]
+    # Not second planets: within 15% of the masked period (leftovers of an imperfectly masked
+    # first signal, e.g. a slightly wrong period), or near TESS's 13.7-day orbit or its half
+    # (scattered light and pointing systematics repeat with it). Found in halo-search-v2-multi:
+    # a cluster of "independent" 13-16 d signals at ratio 0.9-1.2.
+    orbit = lambda P: any(abs(P / x - 1) < 0.06 for x in (13.7, 6.85, 27.4))
+    res["note"] = ""
+    res.loc[(res["ratio"] - 1).abs() < 0.15, "note"] = "residual of masked"
+    res.loc[res["period"].map(orbit) & (res["note"] == ""), "note"] = "TESS orbit"
     for rel, g in res.groupby("relation"):
-        log(f"{rel}: {len(g)}")
-    ind = res[(res["relation"] == "independent") & (res["disposition"] == "candidate")]
+        log(f"{rel}: {len(g)}" + (f" ({(g['note'] != '').sum()} residual/orbit)" if rel == "independent" else ""))
+    ind = res[(res["relation"] == "independent") & (res["disposition"] == "candidate") & (res["note"] == "")]
+    log(f"possible second planets (independent, candidate, not residual/orbit): {len(ind)}")
     for r in ind.sort_values("snr", ascending=False).to_dict("records")[:30]:
         log(f"  TIC {r['tic']}: P1 {r['P1']:.4f} d, P2 {r['period']:.4f} d (ratio {r['ratio']:.3f}), "
             f"depth {1e6 * r['depth']:.0f} ppm, SNR {r['snr']:.1f}")
