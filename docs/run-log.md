@@ -10,6 +10,33 @@ numbers remain reproducible.
 
 ---
 
+## 2026-10-18 late evening: new ideas (bad times, deblending, NEB injection, anomalies, occurrence)
+
+[ideas.md](ideas.md) has the list and status.
+- **Bad-time map** (`lmc halo badtimes`): 408 camera-wide windows hold 52% of all single
+  dips in ~5% of the data (in sector 94, camera 2, 165 of 208 halo stars dip together).
+  New `badtimes` vetting test: 52 of 281 halo candidates fail, 0 of 299 confirmed planets;
+  search-v4 masks these times.
+- **Deblended light curves** (`halo/deblend.py`, test `deblend`): forced PSF photometry of
+  every Gaia star in the cutouts. It names the eclipsing star:
+  - TIC 94043169: the 101″ EB (32.5%, 983σ; the target's dip is leakage);
+  - TIC 165795980: the ZTF-confirmed EB 4.7″ away, unresolved;
+  - TOI-6342.01: passes.
+- **NEB injection** (`--kind neb`) found two bugs on its first try:
+  1. Injection used a target-only PSF fit that crowded fields pulled to its bounds:
+     negative flux in 2 of 5 cutouts, so injected planets *added* light in the cubes. The
+     pixel-level results of inject-vet v1–v5 carry this. Injection now uses the
+     deblending's flux (injected = measured, ratio 1.00).
+  2. The pixel test's "is a dip there?" gate looked only at the target's amplitude, so an
+     eclipse wholly on a neighbour read as "too faint". Now the strongest source.
+  After the fixes, the pixel test catches 4 of 4 test NEBs.
+  Stale validation jobs were cancelled and rerun as calib-vet-v6, inject-vet-v6,
+  inject-neb-v1 and halo-search-v2-vet-v5.
+- **Anomaly detection** (`halo/features.py`): ~20 light-curve features per star on the
+  cluster, then an isolation-forest ranking.
+- **Occurrence driver** ready; a chain runs control vetting, then occurrence, when
+  control-search-v2 and inject-v2 finish.
+
 ## 2026-10-18 evening: literature comparison and what we took from it
 
 Research write-up: [literature-comparison.md](literature-comparison.md); every source:

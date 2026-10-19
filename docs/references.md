@@ -65,6 +65,9 @@ the comparison with published searches is in [literature-comparison.md](literatu
 | Ephemeris matching | Coughlin et al. 2014, AJ 147, 119 | `halo/ephem.py` |
 | Occurrence rates (Poisson in Rp-P cells) | Hsu et al. 2018, AJ 155, 205; Bashi et al. 2026 | `halo/occurrence.py` |
 | Gradient-boosted trees (scikit-learn) | Pedregosa et al. 2011, JMLR 12, 2825 | `halo/mlvet.py` |
+| Isolation forest (anomaly detection) | Liu, Ting & Zhou 2008, ICDM; scikit-learn | `halo/features.py` |
+| Forced PSF photometry at catalogue positions (deblending) | in the spirit of TGLC (Han & Brandt 2023) | `halo/deblend.py` |
+| Injected nearby EBs for pixel-test calibration | Kepler DR25 INJ2/INJ3 (Christiansen 2017; Thompson et al. 2018) | `halo/injectvet.py` (`kind="neb"`) |
 
 ## ML training data
 

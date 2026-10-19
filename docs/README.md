@@ -17,6 +17,7 @@ Start with the project [README](../README.md). Then:
 - [literature-comparison.md](literature-comparison.md): how our search and vetting compare with
   published work (Bashi+2026, LEO-Vetter, QLP, ExoMiner), and what we're adopting.
 - [references.md](references.md): every data set, catalogue, method and paper we use, and where.
+- [ideas.md](ideas.md): new ideas beyond the published methods, and their status.
 - [detection.md](detection.md): the transit-search engine shared by both tracks
   (multi-band box least squares, vetting statistics).
 - [simulation.md](simulation.md): Track B, the Rubin LSST LMC simulator, and why
