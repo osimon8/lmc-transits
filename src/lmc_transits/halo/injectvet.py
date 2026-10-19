@@ -112,6 +112,9 @@ def submit(coord, job_id="inject-vet-v1", n=300, seed=11, log=print, kind="plane
     return r
 
 
+DETECTABLE_SNR = 7.0
+
+
 def report(coord, job_id="inject-vet-v1", log=print):
     """False-rejection rate of each test on injected (real, on-target) planets."""
     from .jobs import REJECT_ORDER, fetch_results
@@ -122,7 +125,9 @@ def report(coord, job_id="inject-vet-v1", log=print):
         rep = r["extra"]["report"]
         tests = [t for t in rep["tests"] if t["test"] not in ("ztf", "atlas", "null")]
         inj = rep["cand"].get("inject") or {}
+        ev = next((t for t in tests if t["test"] == "events"), {})
         out.append({"tic": int(r["object_id"]), "verdict": combine(tests), "rp_rjup": inj.get("rp_rjup"),
+                    "snr": ev.get("snr_events"),
                     "period": inj.get("period"), "depth": inj.get("depth"), **{t["test"]: t["verdict"] for t in tests},
                     "first_fail": next((t for t in REJECT_ORDER if any(x["test"] == t and x["verdict"] == "fail" for x in tests)), None)})
     df = pd.DataFrame(out)
@@ -130,9 +135,14 @@ def report(coord, job_id="inject-vet-v1", log=print):
     d.mkdir(parents=True, exist_ok=True)
     df.to_parquet(d / "injection_vetting.parquet")
     if len(df):
-        log(f"{len(df)} injected planets: fail {(df.verdict == 'fail').mean():.0%}, warn {(df.verdict == 'warn').mean():.0%}, "
-            f"pass {(df.verdict == 'pass').mean():.0%}")
-        log("first failed test: " + str(df["first_fail"].value_counts().to_dict()))
+        # Injections are vetted at their true ephemeris whether or not the search could find
+        # them; below the search threshold failing is correct, so the rate that matters is on
+        # the detectable ones (v6: 48% overall but 21% at SNR >= 7).
+        det = df[pd.to_numeric(df["snr"], errors="coerce") >= DETECTABLE_SNR]
+        for name, d in ((f"detectable (SNR >= {DETECTABLE_SNR:g})", det), ("all", df)):
+            log(f"{len(d)} injected planets, {name}: fail {(d.verdict == 'fail').mean():.0%}, "
+                f"warn {(d.verdict == 'warn').mean():.0%}, pass {(d.verdict == 'pass').mean():.0%}; "
+                "first failed test: " + str(d["first_fail"].value_counts().to_dict()))
     return df
 
 
@@ -164,5 +174,5 @@ def report_neb(coord, job_id="inject-neb-v1", log=print):
     log(df.groupby("sep_bin", observed=False)[["overall"]].agg(lambda s: (s == "fail").mean()).to_string())
     d = config.DATA_DIR / "jobs" / job_id
     d.mkdir(parents=True, exist_ok=True)
-    df.to_parquet(d / "neb_injection.parquet")
+    df.drop(columns="sep_bin").to_parquet(d / "neb_injection.parquet")
     return df

@@ -39,6 +39,8 @@ def light_curve_features(sectors):
     from .search import after_gaps, bin_lightcurve, detrend
     ts, raw, flat, sec_meds, sec_mads = [], [], [], [], []
     for sector, t, f, e, exptime in sectors:
+        if len(t) < 200:                       # empty or near-empty sector (all flagged)
+            continue
         o = np.argsort(t)
         t, f, e = t[o], f[o], e[o]
         keep = np.isfinite(f) & np.isfinite(t) & ~after_gaps(t, 0.25)
@@ -102,7 +104,11 @@ def tess_features(payload, ctx):
                 sectors.append((int(s["sector"]), t, f, e, float(s["exptime"])))
             except Exception as ex:          # one bad sector shouldn't lose the star
                 ctx.log(f"TIC {star['tic']} sector {s.get('sector')}: {ex}")
-        feats = light_curve_features(sectors) if sectors else None
+        try:
+            feats = light_curve_features(sectors) if sectors else None
+        except Exception as ex:              # one odd star mustn't lose the other 19
+            ctx.log(f"TIC {star['tic']}: features failed: {type(ex).__name__}: {ex}")
+            feats = None
         row = {"tic": int(star["tic"]), "source_id": str(star.get("source_id")), "population": star.get("population")}
         row.update(feats or {"n_points": 0})
         rows.append(row)

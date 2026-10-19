@@ -327,3 +327,16 @@ def test_search_batch_survives_one_bad_star(monkeypatch, tmp_path):
     df = r.table.to_pandas()
     assert set(df["tic"]) == {1, 2, 3} and (df.set_index("tic").loc[2, "disposition"] == "error")
     assert r.summary["n_errors"] == 1
+
+
+def test_features_skip_empty_sector():
+    """An all-flagged (empty) sector once crashed 471 feature tasks of 20 stars each."""
+    import numpy as np
+
+    from lmc_transits.halo.features import light_curve_features
+    rng = np.random.default_rng(0)
+    t = np.arange(0, 25, 2 / 1440)
+    f = 1 + 1e-3 * rng.standard_normal(len(t))
+    empty = np.array([], float)
+    feats = light_curve_features([(1, empty, empty, empty, 120.0), (2, t, f, np.full(len(t), 1e-3), 120.0)])
+    assert feats is not None and feats["n_sectors"] == 1
