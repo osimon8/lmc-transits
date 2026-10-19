@@ -405,3 +405,29 @@ def test_search_v5_config_round_trip():
     from lmc_transits.halo.search import TessSearchConfig
     cfg = TessSearchConfig.from_dict(SEARCH_V5)
     assert cfg.remask_eb and cfg.bad_times and cfg.alias_refit == 0.05
+
+
+def test_repack_leaves_job_active(monkeypatch):
+    from lmc_transits.halo import jobs
+
+    class Resp:
+        def __init__(self, d):
+            self.d = d
+
+        def json(self):
+            return self.d
+
+    class FakeCoord:
+        def __init__(self):
+            self.actions = []
+
+        def get(self, path, **kw):
+            return Resp({"counts": {"pending": 5}, "config": {}, "priority": 2, "description": "x"})
+
+        def post(self, path, json=None, **kw):
+            self.actions.append(json["action"])
+            return Resp({"ok": True})
+    monkeypatch.setattr(jobs, "submit_search", lambda *a, **k: {"added": 2})
+    c = FakeCoord()
+    jobs.repack(c, "j", "inv", log=lambda *a: None)
+    assert c.actions.index("resume") > c.actions.index("cancel")

@@ -240,6 +240,9 @@ def repack(coord, job_id, inventory_job, per_task=None, log=print):
     coord.post(f"/api/jobs/{job_id}/action", json={"action": "cancel"})
     r = submit_search(coord, inventory_job, job_id, real["config"], description=real.get("description") or job_id,
                       log=log, per_task=per_task, skip_done=True, prefers_gpu=True)
+    # Cancelling cleared the pending tasks but also marked the *job* cancelled, and tasks of a
+    # cancelled job are never claimed: the first repack (2026-10-18) stalled four jobs for 21 h.
+    coord.post(f"/api/jobs/{job_id}/action", json={"action": "resume"})
     pri = real.get("priority")
     if pri is not None:
         coord.post(f"/api/jobs/{job_id}/action", json={"action": "priority", "priority": pri})
