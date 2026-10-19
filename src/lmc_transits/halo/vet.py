@@ -101,7 +101,18 @@ def prepare(sectors, cfg: VetTaskConfig, ephem=None):
         edges.append(np.r_[t[0], t[gap], t[gap + 1], t[-1]])
         # With the candidate's ephemeris, its transits are masked out of the trend: the
         # biweight otherwise shaves part of the depth off (and more off long transits).
-        ok, flat = detrend(t, f, cfg.window_days, mask=transit_mask(t, ephem))
+        mask = transit_mask(t, ephem)
+        # The window must be >= 3 transit durations or the biweight eats long transits
+        # (an 11-h, 5000 ppm transit came out at 550 ppm with the 0.75-d window).
+        window = max(cfg.window_days, 3 * ephem[2]) if ephem is not None else cfg.window_days
+        ok, flat = detrend(t, f, window, mask=mask)
+        if mask is not None and (~ok & mask).any():
+            # A long transit can fill a whole window, leaving no unmasked point to fit the
+            # trend there: use the unmasked detrend for those points rather than lose them.
+            ok0, flat0 = detrend(t, f, window)
+            fill = ~ok & ok0
+            flat = np.where(fill, flat0, flat)
+            ok = ok | fill
         t, f, e = t[ok], flat[ok], e[ok]
         texp = exptime / 86400
         if exptime < cfg.bin_minutes * 60 * 0.75:
