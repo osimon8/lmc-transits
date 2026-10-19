@@ -118,12 +118,12 @@ DETECTABLE_SNR = 7.0
 def report(coord, job_id="inject-vet-v1", log=print):
     """False-rejection rate of each test on injected (real, on-target) planets."""
     from .jobs import REJECT_ORDER, fetch_results
-    from .vet import combine
+    from .vet import combine, reapply
     rows = fetch_results(coord, job_id)
     out = []
     for r in rows:
         rep = r["extra"]["report"]
-        tests = [t for t in rep["tests"] if t["test"] not in ("ztf", "atlas", "null")]
+        tests = reapply([t for t in rep["tests"] if t["test"] not in ("ztf", "atlas", "null")])
         inj = rep["cand"].get("inject") or {}
         ev = next((t for t in tests if t["test"] == "events"), {})
         out.append({"tic": int(r["object_id"]), "verdict": combine(tests), "rp_rjup": inj.get("rp_rjup"),

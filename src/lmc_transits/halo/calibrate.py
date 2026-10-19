@@ -258,7 +258,7 @@ def ztf(log=print, workers=6):
 def report(coord, log=print, out=None, vet_job=VET_JOB):
     """Search recall and vetting error rates on the calibration TOIs -> docs/calibration.md."""
     from .jobs import REJECT_ORDER, fetch_results, job_results, null_stats, null_verdict
-    from .vet import combine
+    from .vet import combine, reapply
     cal = pd.read_parquet(CALIB)
     cal["fp_kind"] = np.where(cal["population"] == "calib_fp", cal["toi_comment"].map(fp_kind), "")
     # search recall
@@ -294,7 +294,7 @@ def report(coord, log=print, out=None, vet_job=VET_JOB):
     out_rows = []
     for r in rows:
         rep = r["extra"]["report"]
-        tests = [t for t in rep["tests"] if t["test"] != "null"]
+        tests = reapply([t for t in rep["tests"] if t["test"] != "null"])
         z = ztf_v.get(str(int(r["object_id"])))
         if z:
             tests.append(z)

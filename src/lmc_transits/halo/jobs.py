@@ -325,18 +325,26 @@ VET_STATUSES = ("new", "known_host", "known_pc", "known_binary", "known_variable
 
 
 def vet_payloads(search_job="halo-search-v1", inventory_job="halo-inventory-v2", statuses=VET_STATUSES,
-                 dispositions=("candidate",), tics=None, gaia_info=True, log=print):
-    """One tess_vet payload per selected candidate (see submit_vet)."""
+                 dispositions=("candidate",), tics=None, gaia_info=True, log=print, rows=None):
+    """One tess_vet payload per selected candidate (see submit_vet). ``rows``: an explicit
+    candidate table (object_id, period, t0 [MJD], duration, depth, snr; optional status)
+    instead of the search job's known-object selection, e.g. a null job's signals."""
     from . import known
     from .search import BTJD_TO_MJD
-    kn = pd.read_parquet(config.DATA_DIR / "jobs" / search_job / "known.parquet")
-    kn = kn[kn["status"].isin(statuses) & kn["disposition"].isin(dispositions)]
-    if tics is not None:
-        kn = kn[kn["object_id"].isin(tics)]
-    full = job_results(search_job, columns=["object_id", "period", "t0", "duration", "depth", "snr", "disposition"])
-    full = full.rename(columns={"disposition": "disp_full"}).drop_duplicates("object_id")
-    c = kn[["object_id", "source_id", "status"]].merge(full, on="object_id", how="left")
     m = search_targets(inventory_job).drop_duplicates("tic").set_index("tic")
+    if rows is not None:
+        c = rows.copy()
+        c["source_id"] = [m.loc[int(t), "source_id"] for t in c["object_id"]]
+        if "status" not in c:
+            c["status"] = None
+    else:
+        kn = pd.read_parquet(config.DATA_DIR / "jobs" / search_job / "known.parquet")
+        kn = kn[kn["status"].isin(statuses) & kn["disposition"].isin(dispositions)]
+        if tics is not None:
+            kn = kn[kn["object_id"].isin(tics)]
+        full = job_results(search_job, columns=["object_id", "period", "t0", "duration", "depth", "snr", "disposition"])
+        full = full.rename(columns={"disposition": "disp_full"}).drop_duplicates("object_id")
+        c = kn[["object_id", "source_id", "status"]].merge(full, on="object_id", how="left")
     targets = all_targets(log=log).set_index("source_id")
     sids = c["source_id"].astype("int64").values
     ra = targets.loc[sids, "ra"].values
@@ -451,6 +459,57 @@ def null_stats(real_job="halo-search-v1", null_job=None, log=print):
 NULL_FAIL_RELIABILITY = 0.3
 
 
+VETTED_SNR_BINS = [9, 12, 20, 1e9]
+
+
+def vetted_reliability(real_vet_job, null_vet_job):
+    """Kepler DR25 reliability (Thompson et al. 2018) of the candidates that survive vetting:
+    R = 1 - (N_FP / N_PC) (1 - E) / E per SNR bin, with E the share of inverted-light-curve
+    signals the same vetting rejects. Our first null test compared *unvetted* signals in fine
+    SNR x period bins (inverted curves gave 278 candidates vs 281 real: reliability ~0
+    everywhere) and failed whatever fell in a bad bin; that alone rejected 18 confirmed
+    planets in calib-vet-v6. Returns {bin: (R, n_real_survivors, n_null_survivors, E)}."""
+    def verdicts(job):
+        out = []
+        for x in job_results(job).to_dict("records"):
+            rep = json.loads(x["report"])
+            tests = vet_mod.reapply([t for t in rep["tests"] if t["test"] not in ("null", "ztf", "atlas", "leo", "triceratops",
+                                                                                  "ephem", "badtimes")])
+            out.append(((rep.get("cand") or {}).get("snr"), vet_mod.combine(tests)))
+        return pd.DataFrame(out, columns=["snr", "v"])
+    from . import vet as vet_mod
+    real, null = verdicts(real_vet_job), verdicts(null_vet_job)
+    res = {}
+    for lo, hi in zip(VETTED_SNR_BINS[:-1], VETTED_SNR_BINS[1:]):
+        r = real[(real.snr >= lo) & (real.snr < hi)]
+        n = null[(null.snr >= lo) & (null.snr < hi)]
+        if not len(r) or not len(n):
+            continue
+        e = float(np.mean(n.v == "fail"))
+        npc, nfp = int((r.v != "fail").sum()), int((r.v == "fail").sum())
+        rel = float(np.clip(1 - (nfp / max(npc, 1)) * (1 - e) / e, 0, 1)) if e > 0 else 0.0
+        res[(lo, hi)] = (rel, npc, int((n.v != "fail").sum()), e)
+    return res
+
+
+def vetted_null_verdict(snr, rel, own_snr=None):
+    """The null test from vetted_reliability: a warning with the reliability at this SNR,
+    never a failure on its own (reliability describes the group, not this candidate)."""
+    from .vet import _verdict
+    b = next(((lo, hi) for (lo, hi) in rel if lo <= (snr or 0) < hi), None)
+    if b is None:
+        return _verdict("null", "n/a", "no vetted null signals at this SNR")
+    r, npc, nnull, e = rel[b]
+    nums = dict(reliability=r, n_real_survivors=npc, n_null_survivors=nnull, vetter_effectiveness=e)
+    txt = (f"reliability {r:.2f} at SNR {b[0]:g}-{b[1]:g} (DR25: {nnull} inverted-light-curve signals survive the "
+           f"same vetting vs {npc} real; vetting rejects {100 * e:.0f}% of noise)")
+    if own_snr is not None and np.isfinite(own_snr) and own_snr >= 0.8 * (snr or 0):
+        return _verdict("null", "warn", f"this star's inverted light curve gives a comparable signal (SNR {own_snr:.1f}); {txt}", **nums)
+    if r < 0.5:
+        return _verdict("null", "warn", f"low-confidence: {txt}", **nums)
+    return _verdict("null", "pass", txt, **nums)
+
+
 def null_verdict(snr, period, tic, tab, null_by_tic, ranges):
     """The null test for one candidate: reliability of its SNR x period bin, and what the
     star's own inverted light curve produced."""
@@ -499,6 +558,12 @@ def vet_report(coord, search_job="halo-search-v1", vet_job=None, null_job=None, 
         log(f"null test unavailable: {e}")
         tab = None
     kn = pd.read_parquet(config.DATA_DIR / "jobs" / search_job / "known.parquet").set_index("object_id")
+    vrel = None
+    null_vet = f"{search_job}-null-invert-vet-v1"
+    if (config.DATA_DIR / "jobs" / null_vet / "results").exists():
+        vrel = vetted_reliability(vet_job, null_vet)
+        log("vetted null test (DR25): " + "; ".join(f"SNR {lo:g}-{hi:g}: R {v[0]:.2f} ({v[1]} real vs {v[2]} null survivors, "
+                                                    f"E {v[3]:.3f})" for (lo, hi), v in vrel.items()))
     zp = config.DATA_DIR / "jobs" / search_job / "ztf.json"
     ztf = json.loads(zp.read_text()) if zp.exists() else {}
     ap = config.DATA_DIR / "jobs" / search_job / "atlas.json"
@@ -521,8 +586,7 @@ def vet_report(coord, search_job="halo-search-v1", vet_job=None, null_job=None, 
         rep = r["extra"]["report"]
         tests = [t for t in rep["tests"] if t["test"] != "null"]
         # Rules refined after the vetting job ran are re-applied here (vet.py applies them too).
-        from .deblend import recheck as deblend_recheck
-        tests = [deblend_recheck(t) if t["test"] == "deblend" else t for t in tests]
+        tests = vet.reapply(tests)
         pix = next((t for t in tests if t["test"] == "pixels"), None)
         if pix is not None:
             new = vet.pixel_offset_rule(pix)
@@ -535,7 +599,10 @@ def vet_report(coord, search_job="halo-search-v1", vet_job=None, null_job=None, 
             z = extra.get(str(int(r["object_id"])))
             if z is not None:
                 tests.append(z)
-        if tab is not None:
+        if vrel:
+            own = null_by_tic["snr"].get(int(r["object_id"])) if tab is not None and "snr" in null_by_tic else None
+            tests.append(vetted_null_verdict(r["snr"], vrel, own))
+        elif tab is not None:
             tests.append(null_verdict(r["snr"], r["period"], int(r["object_id"]), tab, null_by_tic, ranges))
         sid = int(rep.get("source_id") or 0)
         if bad_tab is not None and sid in pos.index:          # lmc halo badtimes (camera-wide systematics)
@@ -644,8 +711,9 @@ def ledger(search_job="halo-search-v1", out=None, log=print):
         why = ff.apply(lambda r: next(t for t in vet_only if r[t] == "fail"), axis=1).value_counts()
         L.append(f"| 2. Deep vetting | {len(ff)} | {len(after_vet)} | first failed test: "
                  + "; ".join(f"{n} {k}" for k, n in why.items()) + " |")
-        L.append(f"| 3. Null test | {len(after_vet) - len(after_null)} | {len(after_null)} | noise produces as many signals "
-                 "at their SNR and period |")
+        L.append(f"| 3. Null test | {len(after_vet) - len(after_null)} | {len(after_null)} | since 2026-10-19 a warning with the "
+                 "reliability at the candidate's SNR (Kepler DR25: inverted-light-curve signals vetted like real ones), never a "
+                 "rejection on its own |")
         L.append(f"| **Shortlist** | | **{len(after_null)}** | {int((after_null['final'] == 'pass').sum())} pass every test, "
                  f"{int((after_null['final'] == 'warn').sum())} with warnings |")
     L.append("")

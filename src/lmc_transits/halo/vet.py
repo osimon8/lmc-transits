@@ -1229,9 +1229,16 @@ def gaia_rv_test(g, period, mstar):
         k_max = 3.0 * sig_epoch / np.sqrt(ntr / 2.0) * 1e3      # m/s; ~3-sigma for a sinusoid
         m2 = k_max * (period * 86400 / (2 * np.pi * G_SI)) ** (1 / 3) * (mstar * MSUN_KG) ** (2 / 3) / MJUP_KG
     nums["companion_mass_limit_mjup"] = m2
+    # p < 0.01 and gof > 4 (Katz et al. 2023) detects RV *variability*; that alone failed 10 of
+    # 299 confirmed planets (calib-vet-v6, gof 5-9: activity, rotation, wide companions; a planet
+    # orbiting one star of a binary is still a planet). Their variable false positives mostly
+    # sit at gof 9-32: fail above GAIA_RV_GOF_FAIL (1/299 planets, 49/344 false positives), warn below.
     variable = p is not None and np.isfinite(p) and p < 0.01 and gof is not None and gof > 4 and ntr >= 10
+    if variable and gof > GAIA_RV_GOF_FAIL:
+        return _verdict("gaia_rv", "fail", f"Gaia RVs vary strongly (p={p:.1e}, gof {gof:.1f}, {ntr} epochs): spectroscopic binary", **nums)
     if variable:
-        return _verdict("gaia_rv", "fail", f"Gaia RVs vary (p={p:.1e}, gof {gof:.1f}, {ntr} epochs): spectroscopic binary", **nums)
+        return _verdict("gaia_rv", "warn", f"Gaia RVs vary (p={p:.1e}, gof {gof:.1f}, {ntr} epochs): a companion or "
+                        "activity; not enough on its own to reject", **nums)
     if ruwe is not None and np.isfinite(ruwe) and ruwe > 1.4:
         return _verdict("gaia_rv", "warn", f"RUWE {ruwe:.2f} > 1.4: likely an unresolved companion (blend risk)", **nums)
     lim = f"; companions above ~{m2:.0f} M_J at this period ruled out (approx.)" if np.isfinite(m2) else ""
@@ -1362,7 +1369,14 @@ def tess_vet(payload, ctx):
             fit = fit_transit(lc, P, t0, dur, teff)
         except Exception:
             fit = None
-        phys = test_physics(fit, rstar if fin(rstar) else None, mstar if fin(mstar) else None, depth, nt.get("dilution"), P)
+        cons = None
+        if fit is not None and fin(rstar) and fin(mstar):
+            try:
+                cons = density_consistency(lc, P, t0, dur, teff, 1.41 * mstar / rstar**3, fit)
+            except Exception:
+                cons = None
+        phys = test_physics(fit, rstar if fin(rstar) else None, mstar if fin(mstar) else None, depth, nt.get("dilution"), P,
+                            consistency=cons)
         phys["stellar_params"] = "Gaia FLAME" if fin(gaia.get("radius_flame")) else "TIC"
         tests.append(phys)
         tests.append(test_timing(lc, P, t0, dur))
@@ -1569,7 +1583,57 @@ def fit_transit(lc, period, t0, dur, teff=None):
             "chi2": float(2 * best.cost), "n": int(len(t))}
 
 
-def test_physics(fit, rstar, mstar, depth, dilution, period):
+GAIA_RV_GOF_FAIL = 10.0
+RHO_TOLERANCE = 5.0      # stellar density allowed within this factor: e <~ 0.6 and ~50% mass errors (FLAME's
+                         # solar-metallicity masses run ~1.5x high for halo stars)
+RHO_DCHI2_FAIL = 25.0    # ~5 sigma, after scaling by the fit's chi2/dof
+
+
+def density_consistency(lc, period, t0, dur, teff, rho_star, fit, tol=RHO_TOLERANCE):
+    """How much worse the transit fits when a/R* is held to what the star allows (density
+    within ``tol`` either way, circular orbit) than in the free fit: (dchi2 scaled by the free
+    fit's chi2/dof, a/R* of the constrained fit). Asks "is there any transit across *this*
+    star that fits?" instead of comparing point estimates: the free fit's density is
+    degenerate with b, and a point-estimate rule (ratio < 0.1 or > 10) rejected 15
+    confirmed planets in calib-vet-v6 on its own."""
+    if fit is None or not (rho_star and np.isfinite(rho_star) and rho_star > 0):
+        return np.nan, np.nan
+    G = 6.674e-8
+    a_star = (G * rho_star * (period * 86400) ** 2 / (3 * np.pi)) ** (1 / 3)
+    a_lo, a_hi = a_star * tol ** (-1 / 3), a_star * tol ** (1 / 3)
+    if a_lo <= fit["a"] <= a_hi:
+        return 0.0, fit["a"]
+    x = (lc["t"] - t0 + 0.5 * period) % period - 0.5 * period
+    z = np.abs(x) < 3 * dur
+    t, y, e = lc["t"][z], lc["y"][z], lc["e"][z]
+    texp = lc["texp"][z] if "texp" in lc else np.zeros(len(t))
+    nsub = 7
+    sub = ((np.arange(nsub) + 0.5) / nsub - 0.5)
+    tt = (t[:, None] + sub[None, :] * texp[:, None]).ravel()
+    u1, u2 = fit["u1"], fit["u2"]
+
+    def resid(q):
+        tt0, p, la, b, off = q
+        m = transit_model(tt, tt0, period, p, np.exp(la), b, u1, u2).reshape(len(t), nsub).mean(axis=1)
+        return (y - (m - 1 + off)) / e
+    lo = [t0 - 0.5 * dur, 0.003, np.log(max(a_lo, 1.01)), 0.0, -0.01]
+    hi = [t0 + 0.5 * dur, 0.9, np.log(max(a_hi, 1.02)), 1.5, 0.01]
+    best = None
+    for b0 in (0.1, 0.5, 0.85, 1.0):
+        q0 = [fit["t0"], min(max(fit["p"], 0.004), 0.85), np.clip(np.log(a_star), lo[2], hi[2]), b0, 0.0]
+        try:
+            r = optimize.least_squares(resid, q0, bounds=(lo, hi), x_scale=[dur / 10, 0.01, 0.1, 0.1, 1e-4])
+        except Exception:
+            continue
+        if best is None or r.cost < best.cost:
+            best = r
+    if best is None:
+        return np.nan, np.nan
+    scale = max(fit["chi2"] / max(fit["n"] - 5, 1), 1.0)
+    return float((2 * best.cost - fit["chi2"]) / scale), float(np.exp(best.x[2]))
+
+
+def test_physics(fit, rstar, mstar, depth, dilution, period, consistency=None):
     """Transit model vs the star: stellar density from the transit shape vs from the star's
     mass and radius (circular orbits; eccentric ones shift it by factors of ~3 at most for
     e < 0.5), Rp/R*, and the planet radius corrected for neighbours' diluting light."""
@@ -1596,10 +1660,19 @@ def test_physics(fit, rstar, mstar, depth, dilution, period):
     if rp_rj > 2.2 and fit["p_err"] < 0.3 * fit["p"]:
         verdict = "fail"
         reasons.append(f"companion {rp_rj:.1f} R_J: a star, not a planet")
-    if (ratio < 0.1 or ratio > 10) and abs(np.log(ratio)) > 2 * sig / max(ratio, 1e-9) + 1e-9 and sig < 0.5 * max(ratio, 1):
+    if consistency is not None:
+        dchi2 = consistency[0]
+        nums.update(density_dchi2=dchi2, a_constrained=consistency[1])
+        density_fail = np.isfinite(dchi2) and dchi2 > RHO_DCHI2_FAIL
+    else:
+        density_fail = ((ratio < 0.1 or ratio > 10) and abs(np.log(ratio)) > 2 * sig / max(ratio, 1e-9) + 1e-9
+                        and sig < 0.5 * max(ratio, 1))
+    if density_fail:
         verdict = "fail"
+        extra = (f"; held within {RHO_TOLERANCE:g}x of the star's density it fits worse by dchi2 {consistency[0]:.0f}"
+                 if consistency is not None else "")
         reasons.append(f"the transit implies a star {ratio:.2g}x as dense as this one (from the fit: {fit['rho_fit']:.2g} g/cc; "
-                       f"star: {rho_star:.2g}): the eclipse is not on this star, or not a planet")
+                       f"star: {rho_star:.2g}){extra}: the eclipse is not on this star, or not a planet")
     elif ratio < 0.33 or ratio > 3:
         if verdict == "pass":
             verdict = "warn"
@@ -1736,3 +1809,21 @@ def test_timing(lc, period, t0, dur):
     if rms > 0.15 * dur and stats.chi2.sf(chi2, dof) < 1e-3:
         return _verdict("timing", "warn", f"timing variations ({rms * 1440:.0f} min rms, {100 * rms / dur:.0f}% of the duration)", **nums)
     return _verdict("timing", "pass", f"{len(oc)} transits on schedule ({rms * 1440:.0f} min rms)", **nums)
+
+
+def reapply(tests):
+    """Re-apply rules revised after a vetting job ran to its stored test results, so reports
+    (vet_report, calibration, injection) judge old and new jobs alike: deblend culprits must
+    be physical (2026-10-19); Gaia RV variability fails only above GAIA_RV_GOF_FAIL (2026-10-19)."""
+    from .deblend import recheck
+    out = []
+    for t in tests:
+        if t["test"] == "deblend":
+            t = recheck(t)
+        elif t["test"] == "gaia_rv" and t["verdict"] == "fail" and "RVs vary" in t.get("reason", ""):
+            gof = t.get("rv_renormalised_gof")
+            if gof is not None and np.isfinite(gof) and gof <= GAIA_RV_GOF_FAIL:
+                t = dict(t, verdict="warn", reason=t["reason"].replace("spectroscopic binary", "a companion or activity; "
+                         "not enough on its own to reject"))
+        out.append(t)
+    return out
