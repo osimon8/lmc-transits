@@ -138,7 +138,10 @@ def deblend_test(tic, ra, dec, gaia_target, neighbours, cubes, period, t0, dur, 
         r["flux_loss_ratio"] = (r["depth"] * r["flux"]) / (depth * f_t) if depth > 0 else np.nan
     ratio_t = tgt["depth"] / depth if depth > 0 else np.nan
     target_ok = tgt["snr"] >= 3 and 0.4 <= ratio_t <= 2.5
-    culprits = [r for r in rows if r["star"] != 0 and r["snr"] >= 5 and r["depth"] > 0 and (r["flux_loss_ratio"] or 0) > 0.3]
+    # depth <= 1: a star can't lose more than all its light. Faint neighbours whose fitted flux
+    # is near zero gave "801%" and "1374%" eclipses (inject-vet-v6, halo-search-v2-vet-v5).
+    culprits = [r for r in rows if r["star"] != 0 and r["snr"] >= 5 and 0 < r["depth"] <= 1.0 and r["flux"] > 0
+                and (r["flux_loss_ratio"] or 0) > 0.3]
     # Unresolved: neighbours merged into the target that are bright enough to make the dip.
     unresolved = []
     for i in sorted(merged_into_target):
