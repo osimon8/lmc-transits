@@ -96,7 +96,9 @@ def tess_search(payload, ctx):
                   "null_snr", "null_period", "null_disposition", "peak_rank", "gap_frac",
                   "relation", "frac_masked", "n_masked", "signals", "bump_snr", "single_events", "t0", "alias_factor",
                   "snr_pink", "sigma_white", "sigma_red", "flags", "disposition_red", "flags_red", "sec_scan_snr",
-                  "sec_snr_red", "sec_scan_snr_red", "odd_even_sigma_red", "disposition_white", "flags_white"):
+                  "sec_snr_red", "sec_scan_snr_red", "odd_even_sigma_red", "disposition_white", "flags_white", "disposition_masked",
+                  "flags_masked", "disposition_masked_white", "disposition_masked_red", "sec_snr_masked", "depth_masked",
+                  "disposition_unmasked", "flags_unmasked"):
             if k in row:
                 extra[k] = row[k]
         plot = None

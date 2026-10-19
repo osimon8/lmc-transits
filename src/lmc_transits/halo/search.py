@@ -54,6 +54,12 @@ class TessSearchConfig:
     pink_snr_min: float = 0.0
     # v5: decide the EB tests with red noise in their errors (PipelineConfig.red_noise_eb).
     red_noise_eb: bool = False
+    # Re-decide a found signal on a light curve detrended with its transits masked. The
+    # search's own detrending can't mask (the ephemeris is unknown), and the trend pulled
+    # down around deep, long transits leaves dips elsewhere in phase that the secondary-
+    # eclipse tests read as an EB (injected planets on > 1.6 R_sun hosts, inject-v3-red).
+    # The re-decision is always recorded (disposition_masked); this switch makes it the one used.
+    remask_eb: bool = False
     # v4: drop the star's camera-wide bad times (payload star["bad_times"], halo/badtimes.py).
     bad_times: bool = False
     # Multi-signal search: the payload's star["mask"] lists known signals ({period, t0 (MJD),
@@ -119,8 +125,10 @@ def drop_bad_times(sectors, windows):
     return out
 
 
-def build_frame(tic, sectors, cfg: TessSearchConfig):
-    """Long-format light curve (schema layout) from [(sector, t, f, e, exptime), ...]."""
+def build_frame(tic, sectors, cfg: TessSearchConfig, ephem=None):
+    """Long-format light curve (schema layout) from [(sector, t, f, e, exptime), ...].
+    ephem = (period, t0 [BTJD], duration): detrend with those transits masked and a window of
+    at least 3 durations (for re-deciding a found signal; see TessSearchConfig.remask_eb)."""
     parts = []
     for sector, t, f, e, exptime in sectors:
         if len(t) < cfg.min_points_per_sector:
@@ -131,7 +139,14 @@ def build_frame(tic, sectors, cfg: TessSearchConfig):
         t, f, e = t[keep], f[keep], e[keep]
         if len(t) < cfg.min_points_per_sector:
             continue
-        ok, flat = detrend(t, f, cfg.window_days)
+        if ephem is not None:
+            P, t0, dur = ephem
+            mask = np.abs((t - t0 + 0.5 * P) % P - 0.5 * P) < dur
+            ok, flat = detrend(t, f, max(cfg.window_days, 3 * dur), mask=mask)
+            if not ok.any():                       # wotan can't trend a sector that is mostly transit
+                ok, flat = detrend(t, f, max(cfg.window_days, 3 * dur))
+        else:
+            ok, flat = detrend(t, f, cfg.window_days)
         t, f, e = t[ok], flat[ok], e[ok]
         if exptime < cfg.bin_minutes * 60 * 0.75:
             t, f, e = bin_lightcurve(t, f, e, cfg.bin_minutes)
@@ -217,12 +232,36 @@ def search(tic, sectors, star, cfg: TessSearchConfig):
     row, lc, res = process_star(df, np.nan, pcfg, return_details=True, rstar=rstar, mstar=mstar)
     row["n_sectors"] = int(df["band"].nunique())
     row["pmax_searched"] = pcfg.search.pmax
+    if row.get("disposition") in ("likely_eb", "candidate") and np.isfinite(row.get("period") or np.nan):
+        try:
+            _remask(tic, sectors, cfg, pcfg, row, rstar, mstar)
+        except Exception as e:                  # a re-decision must never lose the search result
+            row["flags_masked"] = f"remask_failed:{type(e).__name__}"
     if cfg.with_null and not cfg.null:
         from dataclasses import replace
         nrow, _, _ = search(tic, sectors, star, replace(cfg, null="invert", with_null=False))
         row["null_snr"], row["null_period"] = nrow.get("snr"), nrow.get("period")
         row["null_disposition"] = nrow.get("disposition")
     return row, lc, res
+
+
+def _remask(tic, sectors, cfg, pcfg, row, rstar, mstar):
+    from ..detect.pipeline import revet
+    P, t0, dur = float(row["period"]), float(row["t0"]), float(row["duration"])
+    df2 = build_frame(tic, null_transform(sectors, cfg.null, seed=int(tic)), cfg, ephem=(P, t0 - BTJD_TO_MJD, dur))
+    if df2 is None:
+        return
+    m = revet(df2, P, t0, dur, pcfg, rstar=rstar, mstar=mstar)
+    if m is None:
+        return
+    use_red = cfg.red_noise_eb
+    row["disposition_masked"] = m["disposition_red"] if use_red else m["disposition"]
+    row["flags_masked"] = m["flags_red"] if use_red else m["flags"]
+    row["disposition_masked_white"], row["disposition_masked_red"] = m["disposition"], m["disposition_red"]
+    row["sec_snr_masked"], row["depth_masked"] = m.get("sec_snr"), m.get("depth")
+    if cfg.remask_eb:
+        row["flags_unmasked"], row["disposition_unmasked"] = row["flags"], row["disposition"]
+        row["flags"], row["disposition"] = row["flags_masked"], row["disposition_masked"]
 
 
 def _plain(v):

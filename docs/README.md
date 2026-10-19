@@ -14,6 +14,8 @@ Start with the project [README](../README.md). Then:
   (inverted light curves) and deep vetting (individual transits, apertures, centroids,
   TESScut difference images, Gaia neighbours and binarity), and what's left after that.
 - [ml-vetter.md](ml-vetter.md): the ML second opinion, its cross-validation and halo transfer check.
+- [audit-2026-10-19.md](audit-2026-10-19.md): are we culling too hard? Every rejection rule checked against
+  our own data (calibration, halo injections, vetted null signals), what changed and why.
 - [literature-comparison.md](literature-comparison.md): how our search and vetting compare with
   published work (Bashi+2026, LEO-Vetter, QLP, ExoMiner), and what we're adopting.
 - [references.md](references.md): every data set, catalogue, method and paper we use, and where.

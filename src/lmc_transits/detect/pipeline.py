@@ -71,6 +71,22 @@ def red_noise_eb_metrics(m, sig_r):
     return r
 
 
+def revet(df, period, t0_abs, duration, cfg: PipelineConfig, rstar=None, mstar=None):
+    """The vetting metrics and disposition of a known signal on a light curve detrended with
+    its transits masked (``df`` already detrended that way). Returns the vet() dict with
+    snr_pink/sigma_red and the red-noise decision, as process_star records them."""
+    lc = prepare_frame(df, cfg.prep)
+    if lc.n < cfg.min_points:
+        return None
+    k = band_factor_array(lc.bands, cfg.search.band_factors)
+    m = vet(lc, k, period, t0_abs - lc.t_ref, duration, np.nan, cfg.vet, rstar=rstar, mstar=mstar)
+    snr_pink, sig_w, sig_r = pink_snr(lc, period, t0_abs - lc.t_ref, duration, m.get("depth"))
+    m["snr_pink"], m["sigma_white"], m["sigma_red"] = snr_pink, sig_w, sig_r
+    mr = red_noise_eb_metrics(m, sig_r)
+    m["flags_red"], m["disposition_red"] = disposition(mr, cfg.vet)
+    return m
+
+
 def _empty_row(object_id, n_raw, n_used, reason):
     row = {c: np.nan for c in FLOAT_COLUMNS}
     row.update(object_id=int(object_id), n_points=int(n_raw), n_used=int(n_used), n_bands=0,

@@ -68,6 +68,10 @@ the comparison with published searches is in [literature-comparison.md](literatu
 | Isolation forest (anomaly detection) | Liu, Ting & Zhou 2008, ICDM; scikit-learn | `halo/features.py` |
 | Forced PSF photometry at catalogue positions (deblending) | in the spirit of TGLC (Han & Brandt 2023) | `halo/deblend.py` |
 | Injected nearby EBs for pixel-test calibration | Kepler DR25 INJ2/INJ3 (Christiansen 2017; Thompson et al. 2018) | `halo/injectvet.py` (`kind="neb"`) |
+| Reliability of vetted candidates from inverted light curves (R = 1 − (N_FP/N_PC)(1−E)/E) | Thompson et al. 2018, ApJS 235, 38 (Kepler DR25) | `halo/jobs.py` (`vetted_reliability`), [audit-2026-10-19.md](audit-2026-10-19.md) |
+| Gaia DR3 RV variability (rv_chisq_pvalue, rv_renormalised_gof) | Katz et al. 2023, A&A 674, A5 | `halo/vet.py` (`gaia_rv_test`; we fail only at gof > 10, see the audit) |
+| Gaia DR3 FLAME masses and radii (solar-metallicity models) | Creevey et al. 2023, A&A 674, A26 (Apsis overview, FLAME); Fouesneau et al. 2023, A&A 674, A28 (GSP-Phot) | `halo/vet.py`, `halo/leo.py` (stellar parameters) |
+| Close-binary fraction rises at low metallicity | Moe, Kratter & Badenes 2019, ApJ 875, 61 | [audit-2026-10-19.md](audit-2026-10-19.md) (TRICERATOPS priors) |
 
 ## ML training data
 
