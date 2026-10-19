@@ -154,6 +154,20 @@ Every example is vetted by our own `tess_vet`, so the features mean the same thi
 8. **Ephemeris matching** across all signals and EB catalogues.
 9. **Occurrence rates**, halo vs matched thin/thick-disc controls, with Bashi et al.'s method.
 
+## Status (2026-10-18 evening)
+
+| # | Recommendation | Status |
+|---|---|---|
+| 1 | Period-alias refits | **done**: `detect/pipeline.py` `_alias_refit`; in search-v3 (queued) |
+| 2 | Transit-masked detrending in vetting | **done**, plus a window of at least 3 transit durations (an 11-h transit lost 89% of its depth to the 0.75-d window) |
+| 3 | Literature update; TOI-324.01 label | **done**: `MANUAL_LITERATURE` in `halo/known.py`; regression case relabelled |
+| 4 | Scrambled-orbit null test | **done**: `null="scramble"`; `halo-search-v2-null-scramble` running over all halo stars |
+| 5 | Missing flux tests / LEO-Vetter | **done**: `single_event`, `asymmetry`, `model_fit`, odd/even timing in `halo/vet.py`; LEO-Vetter itself runs as a second vetter (`lmc halo leo`, `scripts/leo_run.py`) on the calibration TOIs and halo candidates |
+| 6 | Bigger ML training set | **running**: 3,444 labelled stars (747 TOI planets, 848 TOI FPs, 766 Prša EBs, 1,083 Tey false alarms) plus 1,000 injected halo planets (`halo/mltrain.py`); calibration TOIs held out as the test set |
+| 7 | Pink-noise SNR | **done**: `snr_pink` recorded by search-v3; threshold to be chosen from the null tests and injections |
+| 8 | Ephemeris matching | **done**: `lmc halo ephem`; 37 halo candidates share TESS-orbit epochs with other stars (scattered light), none of the shortlist matches anything |
+| 9 | Occurrence rates | **method ready** (`halo/occurrence.py`, tested on synthetic data); waits for control-search-v2 vetting and inject-v2 |
+
 ## Sources
 
 - Bashi et al. 2026, arXiv:2605.19000: https://arxiv.org/abs/2605.19000

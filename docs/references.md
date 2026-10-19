@@ -52,22 +52,25 @@ the comparison with published searches is in [literature-comparison.md](literatu
 | Transit model, quadratic limb darkening | Mandel & Agol 2002, ApJ 580, L171; Claret 2017, A&A 600, A30 (coefficients approximated) | `halo/vet.py` |
 | Exposure-time supersampling | Kipping 2010, MNRAS 408, 1758 | `halo/vet.py` (`fit_transit`) |
 | Red noise in transit depths (β / time-averaging) | Pont, Zucker & Queloz 2006, MNRAS 373, 231; Winn et al. 2008 | `halo/vet.py` (`red_noise_beta`) |
+| Signal-to-pink-noise (σ_r from binned residuals) | Pont et al. 2006; Hartman & Bakos 2016, Astronomy and Computing 17, 1 (VARTOOLS) | `detect/pipeline.py` (`pink_snr`) |
+| Limb darkening for LEO-Vetter runs | Claret 2017, A&A 600, A30 (tables shipped with LEO-Vetter) | `scripts/leo_run.py` |
 | Difference-image localisation | Bryson et al. 2013, PASP 125, 889 | `halo/vet.py` (`pixel_test`) |
 | Statistical validation (TRICERATOPS) | Giacalone et al. 2021, AJ 161, 24 | `halo/validate.py`, `scripts/triceratops_run.py` |
 | Robovetter-style tests (odd/even, secondary, Chases, model-shift, ...) | Thompson et al. 2018, ApJS 235, 38; Coughlin 2017 | `halo/vet.py` (some), [literature-comparison.md](literature-comparison.md) |
-| LEO-Vetter test definitions and thresholds | Kunimoto et al. 2025, arXiv:2509.10619; github.com/mkunimoto/LEO-vetter | being adopted (`halo/vet.py`) |
+| LEO-Vetter test definitions and thresholds | Kunimoto et al. 2025, arXiv:2509.10619; github.com/mkunimoto/LEO-vetter (GPL-3.0, run as a separate tool) | `halo/vet.py` (single_event, asymmetry, model_fit, odd/even timing); `halo/leo.py` |
 | Period-alias refits (P/3-3P) | Bashi et al. 2026 | `detect/pipeline.py` (`_alias_refit`) |
 | Transit masking while detrending | Kunimoto et al. 2025; Bashi et al. 2026 | `halo/vet.py` (`prepare`) |
-| Scrambled light curves for false alarms | Thompson et al. 2018 (Kepler DR25); Kunimoto et al. 2025 | being adopted |
-| Ephemeris matching | Coughlin et al. 2014, AJ 147, 119 | being adopted |
-| Occurrence rates (Poisson in Rp-P cells) | Hsu et al. 2018, AJ 155, 205; Bashi et al. 2026 | planned |
+| Scrambled light curves for false alarms | Thompson et al. 2018 (Kepler DR25); Kunimoto et al. 2025 | `halo/search.py` (`scramble_orbits`) |
+| Ephemeris matching | Coughlin et al. 2014, AJ 147, 119 | `halo/ephem.py` |
+| Occurrence rates (Poisson in Rp-P cells) | Hsu et al. 2018, AJ 155, 205; Bashi et al. 2026 | `halo/occurrence.py` |
 | Gradient-boosted trees (scikit-learn) | Pedregosa et al. 2011, JMLR 12, 2825 | `halo/mlvet.py` |
 
 ## ML training data
 
 | Data set | Reference | Status |
 |---|---|---|
-| Astronet-Triage-v2 labels (24,926 QLP signals; J/E/B/S/N) | Tey et al. 2023, AJ 165, 95; Zenodo 7411579 (CC BY 4.0) | downloaded: `<data>/external/tey2023/` |
+| Astronet-Triage-v2 labels (24,926 QLP signals; J/E/B/S/N) | Tey et al. 2023, AJ 165, 95; Zenodo 7411579 (CC BY 4.0) | J and S signals are false alarms in `halo/mltrain.py` |
+| TESS EBs as an astrophysical-FP class | Prša et al. 2022, ApJS 258, 16 | `halo/mltrain.py` |
 | ExoMiner++ 2.0 FFI TCE labels | arXiv:2601.14877; Zenodo 10.5281/zenodo.17707413 | considered: same label sources as ours |
 | Kepler DR25 simulated data (injected, inverted, scrambled) | Thompson et al. 2018; NASA Exoplanet Archive | considered: different mission |
 

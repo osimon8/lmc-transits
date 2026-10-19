@@ -262,3 +262,26 @@ def test_pink_snr_penalises_red_noise():
     s_red, _, sr_r = pink_snr(SimpleNamespace(t=t, y=box + red), P, t0, dur, depth)
     assert sr_w < 2e-4 < sr_r                      # red-noise term only when the noise is correlated
     assert s_red < 0.6 * s_white
+
+
+def test_occurrence_recovers_rate():
+    import pandas as _pd
+    from lmc_transits.halo.occurrence import rates, ratio, transit_probability
+    rng = np.random.default_rng(4)
+    pops = {}
+    for name in ("halo", "disc"):
+        stars = _pd.DataFrame({"rad": rng.uniform(0.8, 1.1, 20000), "mass": rng.uniform(0.8, 1.0, 20000)})
+        inj = _pd.DataFrame({"rp_rearth": rng.uniform(14, 22, 4000), "period": np.exp(rng.uniform(np.log(1), np.log(3), 4000))})
+        inj["recovered"] = (rng.random(4000) < 0.8).astype(int)
+        # true rate 1% of stars host a 14-22 Re planet at 1-3 d; detected with p_tr * 0.8
+        ptr = transit_probability(np.sqrt(3.0), stars["rad"].values, stars["mass"].values)
+        n_det = rng.binomial(1, 0.01 * ptr * 0.8).sum()
+        planets = _pd.DataFrame({"rp_rearth": np.full(n_det, 15.0), "period": np.full(n_det, 2.0), "weight": 1.0})
+        pops[name] = {"stars": stars, "inj": inj, "planets": planets}
+    tab = rates(pops)
+    cell = tab[(tab.R_earth == "14-22") & (tab.P_days == "1-3")]
+    for _, r in cell.iterrows():
+        assert r.rate_lo < 0.01 * 1.6 and r.rate_hi > 0.01 / 1.6, r
+    rr = ratio(tab, "halo", "disc")
+    x = rr[(rr.R_earth == "14-22") & (rr.P_days == "1-3")].iloc[0]
+    assert 0.025 < x.p_a_lower < 0.975          # same true rate: no significant difference
