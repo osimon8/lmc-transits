@@ -58,7 +58,10 @@ class TessSearchConfig:
     # search's own detrending can't mask (the ephemeris is unknown), and the trend pulled
     # down around deep, long transits leaves dips elsewhere in phase that the secondary-
     # eclipse tests read as an EB (injected planets on > 1.6 R_sun hosts, inject-v3-red).
-    # The re-decision is always recorded (disposition_masked); this switch makes it the one used.
+    # The re-decision is always recorded (disposition_masked*). With this switch a signal is
+    # set aside as an EB only if the unmasked test *and* the masked, red-noise test agree.
+    # Chosen 2026-10-19 (docs/audit-2026-10-19.md): halo injections lost at this stage
+    # 9.4% -> 3.1% (hosts > 2.5 R_sun: 32.6% -> 9.4%); 753 Prsa EBs kept as EB 92.8% -> 91.8%.
     remask_eb: bool = False
     # v4: drop the star's camera-wide bad times (payload star["bad_times"], halo/badtimes.py).
     bad_times: bool = False
@@ -259,9 +262,10 @@ def _remask(tic, sectors, cfg, pcfg, row, rstar, mstar):
     row["flags_masked"] = m["flags_red"] if use_red else m["flags"]
     row["disposition_masked_white"], row["disposition_masked_red"] = m["disposition"], m["disposition_red"]
     row["sec_snr_masked"], row["depth_masked"] = m.get("sec_snr"), m.get("depth")
-    if cfg.remask_eb:
+    if cfg.remask_eb and row.get("disposition") == "likely_eb" and m["disposition_red"] != "likely_eb":
         row["flags_unmasked"], row["disposition_unmasked"] = row["flags"], row["disposition"]
-        row["flags"], row["disposition"] = row["flags_masked"], row["disposition_masked"]
+        row["disposition"] = m["disposition_red"]
+        row["flags"] = ",".join([f for f in (m["flags_red"] or "").split(",") if f] + ["eb_not_confirmed_masked"])
 
 
 def _plain(v):

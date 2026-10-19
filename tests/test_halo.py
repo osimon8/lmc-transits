@@ -398,3 +398,10 @@ def test_red_noise_eb_metrics_only_weakens():
     # white-noise error 7.5e-5; red adds 2e-4/sqrt(4) = 1e-4 in quadrature -> 1.25e-4
     assert np.isclose(r["sec_snr"], 3e-4 / 1.25e-4)
     assert red_noise_eb_metrics(m, np.nan)["sec_snr"] == 4.0
+
+
+def test_search_v5_config_round_trip():
+    from lmc_transits.halo.jobs import SEARCH_V5
+    from lmc_transits.halo.search import TessSearchConfig
+    cfg = TessSearchConfig.from_dict(SEARCH_V5)
+    assert cfg.remask_eb and cfg.bad_times and cfg.alias_refit == 0.05

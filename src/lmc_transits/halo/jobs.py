@@ -786,6 +786,9 @@ SEARCH_V2 = {"window_days": 0.75, "bin_minutes": 10.0, "pmin": 0.5, "pmax": 20.0
 SEARCH_V3 = {**SEARCH_V2, "alias_refit": 0.05}
 # v4: v3 plus camera-wide bad times masked before the search (halo/badtimes.py).
 SEARCH_V4 = {**SEARCH_V3, "bad_times": True}
+# v5: v4 plus the search-stage EB decision confirmed on a transit-masked, red-noise re-detrend
+# (TessSearchConfig.remask_eb; docs/audit-2026-10-19.md).
+SEARCH_V5 = {**SEARCH_V4, "remask_eb": True}
 
 
 def submit_control(coord, inventory_job="control-inventory-v1", search_job="control-search-v2", log=print):

@@ -19,7 +19,7 @@ import json
 import time
 
 from .. import config
-from .jobs import SEARCH_V2, job_results, submit_inventory, submit_search
+from .jobs import SEARCH_V5, job_results, submit_inventory, submit_search
 
 STATE = config.DATA_DIR / "jobs" / "refresh_state.json"
 BASELINE = "halo-inventory-v2"
@@ -100,7 +100,7 @@ def refresh(coord, force=False, log=print):
              "new_sectors": sorted({x for v in gained.values() for x in v}), "finished": now}
     if gained:
         job = f"halo-search-v2-{tag}"
-        submit_search(coord, inv, job, SEARCH_V2, description=f"v2 search of halo stars with new TESS sectors ({tag})",
+        submit_search(coord, inv, job, SEARCH_V5, description=f"v5 search of halo stars with new TESS sectors ({tag})",
                       log=log, tics=list(gained))
         entry["search_job"] = job
         log(f"{len(gained)} stars gained sectors {entry['new_sectors']}: submitted {job}")
