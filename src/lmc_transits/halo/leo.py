@@ -52,8 +52,12 @@ def run(payload, timeout=900):
     rad = gaia.get("radius_flame") if _fin(gaia.get("radius_flame")) else star.get("rad")
     mass = gaia.get("mass_flame") if _fin(gaia.get("mass_flame")) else star.get("mass")
     teff = star.get("Teff") if _fin(star.get("Teff")) else gaia.get("teff_gspphot")
-    if not (_fin(rad) and _fin(mass) and _fin(teff)):
-        return {"disposition": "n/a", "reason": "no stellar radius/mass/Teff"}
+    if not (_fin(rad) and _fin(mass)):
+        return {"disposition": "n/a", "reason": "no stellar radius/mass"}
+    if not _fin(teff):
+        # Teff only sets the limb-darkening coefficients here, a small effect: a main-sequence
+        # estimate from the radius (R ~ M^0.8, L ~ M^4) beats losing the candidate.
+        teff = float(5772 * mass ** 0.5 / rad ** 0.5)
     logg = gaia.get("logg_gspphot") if _fin(gaia.get("logg_gspphot")) else float(np.log10(27420 * mass / rad**2))
     feh = gaia.get("mh_gspspec") if gaia.get("mh_gspspec") is not None else gaia.get("mh_gspphot")
     inp = {"tic": int(star["tic"]), "time": lc["t"].tolist(), "flux": (1 + lc["y"]).tolist(), "flux_err": lc["e"].tolist(),
@@ -81,7 +85,7 @@ def check(payloads, out_path, parallel=2, log=print):
     """Run on many payloads (cached per TIC in out_path, a json file)."""
     out_path = Path(out_path)
     done = json.loads(out_path.read_text()) if out_path.exists() else {}
-    todo = [p for p in payloads if str(p["star"]["tic"]) not in done]
+    todo = [p for p in payloads if str(p["star"]["tic"]) not in done or done[str(p["star"]["tic"])].get("disposition") == "n/a"]
     log(f"LEO-Vetter: {len(payloads)} candidates, {len(todo)} to run")
 
     def one(p):
