@@ -268,6 +268,19 @@ def cmd_halo_badtimes(args):
     badtimes.build(args.job)
 
 
+def cmd_halo_features(args):
+    from .halo import features
+    if args.submit:
+        features.submit(_coord(args))
+    if args.rank:
+        features.rank()
+
+
+def cmd_halo_occurrence(args):
+    from .halo import occurrence
+    occurrence.run()
+
+
 def cmd_halo_calibrate(args):
     from .halo import calibrate
     if args.report:
@@ -502,6 +515,12 @@ def main(argv=None):
     x = hs.add_parser("badtimes", help="camera-wide bad times from coincident single dips -> halo/bad_times.parquet")
     x.add_argument("--job", default="halo-single-v1", help="single-transit search job to build it from")
     x.set_defaults(fn=cmd_halo_badtimes)
+    x = hs.add_parser("features", help="light-curve features for every star (--submit), anomaly ranking (--rank)")
+    x.add_argument("--submit", action="store_true")
+    x.add_argument("--rank", action="store_true")
+    x.set_defaults(fn=cmd_halo_features)
+    x = hs.add_parser("occurrence", help="planet occurrence, halo vs matched disc controls -> docs/occurrence.md")
+    x.set_defaults(fn=cmd_halo_occurrence)
     x = hs.add_parser("calibrate", help="run search + vetting on TOIs with known answers (re-run after the inventory); --report")
     x.add_argument("--report", action="store_true", help="error rates of the search and of each vetting test")
     x.add_argument("--vet-job", default="calib-vet-v2", help="vetting job (a new id to re-vet under new rules)")

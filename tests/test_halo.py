@@ -295,3 +295,14 @@ def test_drop_bad_times():
     tt = out[0][1]
     assert not ((tt >= 2.0) & (tt <= 3.0)).any() and not ((tt >= 7.05) & (tt <= 7.25)).any()
     assert len(tt) == len(t) - 11 - 2
+
+
+def test_light_curve_features_flag_a_dipper():
+    from lmc_transits.halo.features import light_curve_features
+    rng = np.random.default_rng(6)
+    quiet = _sectors(rng)
+    dipper = [(s, t, f * np.where(np.abs(t - (t[0] + 7.3)) < 0.3, 0.9, 1.0), e, x) for s, t, f, e, x in _sectors(rng)]
+    fq, fd = light_curve_features(quiet), light_curve_features(dipper)
+    assert fd["min_1h_sigma"] < -20 < fq["min_1h_sigma"]
+    assert fd["n_dip_events"] >= 3 and fq["n_dip_events"] == 0         # one dip per sector
+    assert fd["flat_skew"] < fq["flat_skew"]
