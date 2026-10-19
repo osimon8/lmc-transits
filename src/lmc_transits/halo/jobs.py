@@ -662,6 +662,10 @@ def _md_table(df, detail=False):
 
 SEARCH_V2 = {"window_days": 0.75, "bin_minutes": 10.0, "pmin": 0.5, "pmax": 20.0, "snr_min": 9.0, "backend": "auto",
              "with_null": True, "max_gap_frac": 0.5}
+# v3 (docs/literature-comparison.md): period-alias refits (P/3..3P, Bashi+2026), and the
+# signal-to-pink-noise recorded for every signal (snr_pink; its threshold is chosen from the
+# null tests and injections afterwards rather than guessed now).
+SEARCH_V3 = {**SEARCH_V2, "alias_refit": 0.05}
 
 
 def submit_control(coord, inventory_job="control-inventory-v1", search_job="control-search-v2", log=print):

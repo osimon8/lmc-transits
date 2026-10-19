@@ -81,7 +81,8 @@ def tess_search(payload, ctx):
         extra["provenances"] = ",".join(sorted({s["provenance"] for s in star["sectors"]}))
         for k in ("rp_rjup", "sde", "n_events", "odd_even_sigma", "sec_snr", "rho_star_implied",
                   "null_snr", "null_period", "null_disposition", "peak_rank", "gap_frac",
-                  "relation", "frac_masked", "n_masked", "signals", "bump_snr", "single_events", "t0", "alias_factor"):
+                  "relation", "frac_masked", "n_masked", "signals", "bump_snr", "single_events", "t0", "alias_factor",
+                  "snr_pink", "sigma_white", "sigma_red"):
             if k in row:
                 extra[k] = row[k]
         plot = None

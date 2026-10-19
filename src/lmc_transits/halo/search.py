@@ -50,6 +50,8 @@ class TessSearchConfig:
     max_gap_frac: float | None = None
     # v3: re-evaluate the peak at P/3..3P and keep the most significant (PipelineConfig.alias_refit).
     alias_refit: float = 0.0
+    # v3: signals with signal-to-pink-noise below this become noise (PipelineConfig.pink_snr_min).
+    pink_snr_min: float = 0.0
     # Multi-signal search: the payload's star["mask"] lists known signals ({period, t0 (MJD),
     # duration}); their transits are cut out (+-mask_widths durations) before searching, and
     # up to ``multi`` further signals are found, each masked in turn (see search_masked).
@@ -133,7 +135,8 @@ def pipeline_config(cfg: TessSearchConfig, df):
         prep=PrepConfig(season_offsets=False, min_points_per_band=20),
         search=SearchConfig(pmin=cfg.pmin, pmax=pmax, band_factors={}, backend=cfg.backend,
                             min_baseline=None),
-        vet=vet, min_points=200, max_gap_frac=cfg.max_gap_frac, alias_refit=cfg.alias_refit)
+        vet=vet, min_points=200, max_gap_frac=cfg.max_gap_frac, alias_refit=cfg.alias_refit,
+        pink_snr_min=cfg.pink_snr_min)
 
 
 def null_transform(sectors, mode, seed=0):

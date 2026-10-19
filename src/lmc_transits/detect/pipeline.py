@@ -36,6 +36,9 @@ class PipelineConfig:
     # period shows "odd/even" differences and is called an EB (TIC 263176654). 0 = off;
     # otherwise the minimum SNR gain (fraction) to switch.
     alias_refit: float = 0.0
+    # Signal-to-pink-noise (Pont et al. 2006; Hartman & Bakos 2016; as in QLP and LEO-Vetter):
+    # signals below this become "noise" with flag low_pink_snr. 0 = only record snr_pink.
+    pink_snr_min: float = 0.0
 
 
 def _empty_row(object_id, n_raw, n_used, reason):
@@ -93,6 +96,11 @@ def process_star(df, mag_r=np.nan, cfg: PipelineConfig | None = None, return_det
     period, t0, alias = best.period, best.t0, 1.0
     if cfg.alias_refit:
         period, t0, alias, m = _alias_refit(lc, k, best, m, mag_r, cfg, rstar, mstar)
+    snr_pink, sig_w, sig_r = pink_snr(lc, period, t0, best.duration, m.get("depth"))
+    m["snr_pink"], m["sigma_white"], m["sigma_red"] = snr_pink, sig_w, sig_r
+    if cfg.pink_snr_min and np.isfinite(snr_pink) and snr_pink < cfg.pink_snr_min and m.get("disposition") != "noise":
+        m["disposition"] = "noise"
+        m["flags"] = ",".join([f for f in m["flags"].split(",") if f] + ["low_pink_snr"])
     row = {
         "object_id": lc.object_id, "n_points": lc.n_raw, "n_used": lc.n, "n_bands": len(lc.bands),
         "baseline": lc.baseline, "period": period, "t0": t0 + lc.t_ref, "alias_factor": alias,
@@ -116,6 +124,34 @@ def process_star(df, mag_r=np.nan, cfg: PipelineConfig | None = None, return_det
             row[f"depth_{b}"] = row[f"depth_err_{b}"] = row[f"err_scale_{b}"] = np.nan
     row["runtime_s"] = time.perf_counter() - t_start
     return (row, lc, res) if return_details else row
+
+
+def pink_snr(lc, period, t0, duration, depth):
+    """Signal-to-pink-noise: depth / sqrt(sigma_w^2 / n_in + sigma_r^2 / N_tr), with sigma_w
+    the out-of-transit scatter and sigma_r^2 = sigma_bin^2 - sigma_w^2 / n_per_bin from the
+    residuals binned to the transit duration (Pont et al. 2006; Hartman & Bakos 2016)."""
+    if depth is None or not np.isfinite(depth) or duration <= 0:
+        return np.nan, np.nan, np.nan
+    ph = (lc.t - t0 + 0.5 * period) % period - 0.5 * period
+    intr = np.abs(ph) < duration / 2
+    out = np.abs(ph) > duration
+    if intr.sum() < 3 or out.sum() < 50:
+        return np.nan, np.nan, np.nan
+    y = lc.y[out]
+    sig_w = float(1.4826 * np.median(np.abs(y - np.median(y))))
+    k = np.floor((lc.t[out] - lc.t[out].min()) / duration).astype(np.int64)
+    uk, inv, cnt = np.unique(k, return_inverse=True, return_counts=True)
+    means = np.bincount(inv, weights=y) / cnt
+    good = cnt >= max(3, 0.5 * np.median(cnt))
+    if good.sum() < 10:
+        return np.nan, sig_w, np.nan
+    sig_bin = float(np.std(means[good]))
+    n_bin = float(np.median(cnt[good]))
+    sig_r2 = max(sig_bin**2 - sig_w**2 / n_bin, 0.0)
+    n_in = int(intr.sum())
+    n_tr = len(np.unique(np.round((lc.t[intr] - t0) / period)))
+    noise = np.sqrt(sig_w**2 / n_in + sig_r2 / max(n_tr, 1))
+    return float(depth / noise) if noise > 0 else np.nan, sig_w, float(np.sqrt(sig_r2))
 
 
 def _alias_refit(lc, k, best, m, mag_r, cfg, rstar, mstar):

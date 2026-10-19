@@ -247,3 +247,18 @@ def test_ephemeris_matching():
     ])
     m = match(cand, pool)
     assert set(m["match"]) == {"src", "half"}
+
+
+def test_pink_snr_penalises_red_noise():
+    from lmc_transits.detect.pipeline import pink_snr
+    from types import SimpleNamespace
+    rng = np.random.default_rng(3)
+    t = np.arange(0, 54, 10 / 1440)
+    P, t0, dur, depth = 3.1, 0.7, 0.12, 2e-3
+    box = np.where(np.abs((t - t0 + 0.5 * P) % P - 0.5 * P) < dur / 2, -depth, 0.0)
+    white = rng.normal(0, 1e-3, len(t))
+    red = white + 1e-3 * np.convolve(rng.normal(0, 1, len(t)), np.ones(17) / np.sqrt(17), "same")   # ~3-h correlated noise
+    s_white, _, sr_w = pink_snr(SimpleNamespace(t=t, y=box + white), P, t0, dur, depth)
+    s_red, _, sr_r = pink_snr(SimpleNamespace(t=t, y=box + red), P, t0, dur, depth)
+    assert sr_w < 2e-4 < sr_r                      # red-noise term only when the noise is correlated
+    assert s_red < 0.6 * s_white
