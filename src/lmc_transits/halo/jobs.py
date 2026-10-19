@@ -469,6 +469,8 @@ def vet_report(coord, search_job="halo-search-v1", vet_job=None, null_job=None, 
     ztf = json.loads(zp.read_text()) if zp.exists() else {}
     ap = config.DATA_DIR / "jobs" / search_job / "atlas.json"
     atl = json.loads(ap.read_text()) if ap.exists() else {}
+    from .ephem import verdicts as ephem_verdicts
+    eph = ephem_verdicts(search_job)          # lmc halo ephem (Coughlin+2014 ephemeris matching)
     out, ann = [], []
     for r in rows:
         rep = r["extra"]["report"]
@@ -482,7 +484,7 @@ def vet_report(coord, search_job="halo-search-v1", vet_job=None, null_job=None, 
             if nb is not None and new is not pix and nb["verdict"] == "warn" and "the pixel test decides" in nb["reason"]:
                 tests = [dict(nb, verdict="pass", reason=nb["reason"].rsplit(", but it was", 1)[0]
                               + ": it puts the source elsewhere (see pixels)") if t is nb else t for t in tests]
-        for extra in (ztf, atl):
+        for extra in (ztf, atl, eph):
             z = extra.get(str(int(r["object_id"])))
             if z is not None:
                 tests.append(z)
@@ -513,7 +515,7 @@ def vet_report(coord, search_job="halo-search-v1", vet_job=None, null_job=None, 
 # Order in which a failed test is reported as *the* reason a candidate was rejected: the
 # most decisive evidence first (the dip is on another star), then the light curve itself.
 REJECT_ORDER = ["ztf", "atlas", "pixels", "products", "aperture", "centroid", "gaia_rv", "events", "halves", "detrending",
-                "null", "physics", "timing", "single_event", "asymmetry", "model_fit", "shape", "neighbours"]
+                "null", "ephem", "physics", "timing", "single_event", "asymmetry", "model_fit", "shape", "neighbours"]
 EXPLAINED = {"known_planet": "already a confirmed planet", "toi": "already a TOI", "known_fp": "already a TOI false positive",
              "known_pc": "already a candidate elsewhere (CTOI / published list)", "known_eb": "catalogued eclipsing binary",
              "contaminated": "neighbour with the same period", "known_binary": "catalogued binary",

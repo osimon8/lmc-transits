@@ -229,3 +229,21 @@ def test_scramble_breaks_ephemeris_keeps_noise():
     assert row["disposition"] == "candidate"
     srow, _, _ = search(123, secs, {"rad": 0.9, "mass": 0.85}, TessSearchConfig(snr_min=9, null="scramble"))
     assert srow["disposition"] != "candidate" or abs(srow["period"] - 3.217) > 0.01
+
+
+def test_ephemeris_matching():
+    import pandas as _pd
+    from lmc_transits.halo.ephem import match
+    cand = _pd.DataFrame([{"tic": 1, "period": 3.0, "t0_btjd": 2000.0, "duration": 0.1, "depth": 1e-3, "ra": 10.0, "dec": -20.0}])
+    pool = _pd.DataFrame([
+        {"tic": 2, "name": "src", "source": "x", "disposition": "EB", "period": 3.0003, "t0_btjd": 2000.0 + 300 * 3.0003 + 0.02,
+         "duration": 0.12, "depth": 0.3, "ra": 10.1, "dec": -20.0, "g": 9.0},           # same ephemeris: match
+        {"tic": 3, "name": "half", "source": "x", "disposition": "EB", "period": 6.0, "t0_btjd": 2003.0,
+         "duration": 0.1, "depth": 0.3, "ra": 10.1, "dec": -20.0, "g": 9.0},            # 2:1, aligned: match
+        {"tic": 4, "name": "long", "source": "x", "disposition": "EB", "period": 3.0, "t0_btjd": 2000.0,
+         "duration": 0.4, "depth": 0.3, "ra": 10.1, "dec": -20.0, "g": 9.0},            # duration 4x: no
+        {"tic": 5, "name": "offphase", "source": "x", "disposition": "EB", "period": 3.0, "t0_btjd": 2001.5,
+         "duration": 0.1, "depth": 0.3, "ra": 10.1, "dec": -20.0, "g": 9.0},            # half a period off: no
+    ])
+    m = match(cand, pool)
+    assert set(m["match"]) == {"src", "half"}

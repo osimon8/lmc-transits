@@ -258,6 +258,11 @@ def cmd_halo_mltrain(args):
         mltrain.submit(_coord(args))
 
 
+def cmd_halo_ephem(args):
+    from .halo import ephem
+    ephem.run(args.job)
+
+
 def cmd_halo_calibrate(args):
     from .halo import calibrate
     if args.report:
@@ -484,6 +489,9 @@ def main(argv=None):
     x.add_argument("--refresh", action="store_true")
     x.add_argument("--submit", action="store_true", help="inventory, then (re-run) the vetting job")
     x.set_defaults(fn=cmd_halo_mltrain)
+    x = hs.add_parser("ephem", help="ephemeris matching (Coughlin+2014): candidates vs every signal and catalogued EB/TOI")
+    x.add_argument("--job", default="halo-search-v2")
+    x.set_defaults(fn=cmd_halo_ephem)
     x = hs.add_parser("calibrate", help="run search + vetting on TOIs with known answers (re-run after the inventory); --report")
     x.add_argument("--report", action="store_true", help="error rates of the search and of each vetting test")
     x.add_argument("--vet-job", default="calib-vet-v2", help="vetting job (a new id to re-vet under new rules)")
