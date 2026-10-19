@@ -111,7 +111,13 @@ def deblend_test(tic, ra, dec, gaia_target, neighbours, cubes, period, t0, dur, 
             continue
         t, amps, chosen, x, y, sigma, merged = res
         merged_into_target |= {i for i, j in merged if j == 0}
+        f_target = float(np.nanmedian(amps[:, 0]))
         for k, i in enumerate(chosen):
+            # A star that can't lose 0.3x the light the dip needs even by vanishing completely
+            # can't be the source: keep it in the PSF fit, skip measuring its depth (each
+            # measurement is a detrending; this was ~30% of a vetting task's compute).
+            if k > 0 and float(np.nanmedian(amps[:, k])) < 0.3 * depth * f_target:
+                continue
             d, e = star_depth(t, amps[:, k], period, t0, dur)
             if np.isfinite(d) and np.isfinite(e) and e > 0:
                 per.setdefault(int(i), []).append((d, e, float(np.hypot(x[i] - x[0], y[i] - y[0])), float(np.nanmedian(amps[:, k]))))

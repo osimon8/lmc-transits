@@ -42,6 +42,7 @@ def run(payload, timeout=900):
     star, cand, gaia = payload["star"], payload["cand"], payload.get("gaia") or {}
     P, t0, dur = float(cand["period"]), float(cand["t0_btjd"]), float(cand["duration"])
     sectors = []
+    tess.prefetch(star["sectors"], config.DATA_DIR / "cache")          # parallel; the loop below hits the cache
     for s in star["sectors"]:
         path = tess.download(s["uri"], config.DATA_DIR / "cache")
         t, f, e = tess.read_lightcurve(path, s["provenance"])

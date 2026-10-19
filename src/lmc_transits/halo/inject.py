@@ -64,6 +64,7 @@ def tess_inject(payload, ctx):
     star = payload["star"]
     tic = int(star["tic"])
     sectors = []
+    tess.prefetch(star["sectors"], ctx.cache_dir)          # parallel; the loop below hits the cache
     for s in star["sectors"]:
         path = tess.download(s["uri"], ctx.cache_dir)
         t, f, e = tess.read_lightcurve(path, s["provenance"])

@@ -57,24 +57,35 @@ def tess_search(payload, ctx):
         cfg.backend = "gpu"
     rows, results, files = [], [], {}
     t_dl = t_search = 0.0
+    n_errors = 0
     for star in payload["stars"]:
         tic = int(star["tic"])
         sectors = []
         t0 = time.time()
-        for s in star["sectors"]:
-            path = tess.download(s["uri"], ctx.cache_dir)
-            t, f, e = tess.read_lightcurve(path, s["provenance"])
-            sectors.append((int(s["sector"]), t, f, e, float(s["exptime"])))
-        t_dl += time.time() - t0
-        t0 = time.time()
-        if cfg.bad_times and star.get("bad_times"):
-            sectors = drop_bad_times(sectors, star["bad_times"])
-        if cfg.mode == "single":
-            row, lc, res = search_single(tic, sectors, star, cfg)
-        elif star.get("mask"):
-            row, lc, res = search_masked(tic, sectors, star, cfg)
-        else:
-            row, lc, res = search(tic, sectors, star, cfg)
+        try:
+            tess.prefetch(star["sectors"], ctx.cache_dir)          # parallel; the loop below hits the cache
+            for s in star["sectors"]:
+                path = tess.download(s["uri"], ctx.cache_dir)
+                t, f, e = tess.read_lightcurve(path, s["provenance"])
+                sectors.append((int(s["sector"]), t, f, e, float(s["exptime"])))
+            t_dl += time.time() - t0
+            t0 = time.time()
+            if cfg.bad_times and star.get("bad_times"):
+                sectors = drop_bad_times(sectors, star["bad_times"])
+            if cfg.mode == "single":
+                row, lc, res = search_single(tic, sectors, star, cfg)
+            elif star.get("mask"):
+                row, lc, res = search_masked(tic, sectors, star, cfg)
+            else:
+                row, lc, res = search(tic, sectors, star, cfg)
+        except Exception as e:
+            if len(payload["stars"]) == 1:
+                raise                   # a one-star task: fail and be retried as before
+            # In a batch, one bad star mustn't sink (and retry) the others.
+            ctx.log(f"TIC {tic}: {type(e).__name__}: {str(e)[:150]}")
+            n_errors += 1
+            rows.append({"object_id": tic, "tic": tic, "disposition": "error", "flags": f"{type(e).__name__}: {str(e)[:150]}"})
+            continue
         t_search += time.time() - t0
         extra = {k: star.get(k) for k in STAR_EXTRA if k in star}
         extra["tic"] = tic
@@ -108,7 +119,7 @@ def tess_search(payload, ctx):
             df[c] = df[c].map(lambda v: None if v is None else str(v))
     return TaskResult(table=pa.Table.from_pandas(df, preserve_index=False), results=results, files=files,
                       summary={"n_objects": len(rows), "download_s": t_dl, "search_s": t_search,
-                               "backend": cfg.backend})
+                               "backend": cfg.backend, "n_errors": n_errors})
 
 
 def _clean(d):

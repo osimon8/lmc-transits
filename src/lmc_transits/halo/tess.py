@@ -10,6 +10,7 @@ Per sector we keep one light curve, preferring (best first):
 from __future__ import annotations
 
 import os
+import threading
 import time
 import urllib.parse
 from pathlib import Path
@@ -85,10 +86,42 @@ def s3_key(uri):
     return None
 
 
+_CLIENT = None
+
+
+def _client():
+    """One keep-alive HTTP client per process: each new connection to S3/MAST costs a TLS
+    handshake (~0.3 s), which was most of the time of a ~0.5 MB light-curve download."""
+    global _CLIENT
+    if _CLIENT is None:
+        import httpx
+        _CLIENT = httpx.Client(timeout=120, follow_redirects=True,
+                               limits=httpx.Limits(max_connections=16, max_keepalive_connections=16))
+    return _CLIENT
+
+
+def prefetch(sectors, cache_dir, workers=8):
+    """Download a star's light curves in parallel (the per-sector loops that follow then hit
+    the cache). Sequential fetching spent ~0.7 s per sector, almost all of it latency.
+    Failures are left for the normal download path to retry and report."""
+    from concurrent.futures import ThreadPoolExecutor
+    todo = [s["uri"] for s in sectors
+            if not (Path(cache_dir) / "tess" / s["uri"].rsplit("/", 1)[-1]).exists()]
+    if len(todo) < 2:
+        return
+
+    def one(uri):
+        try:
+            download(uri, cache_dir, retries=1)
+        except Exception:
+            pass
+    with ThreadPoolExecutor(min(workers, len(todo))) as ex:
+        list(ex.map(one, todo))
+
+
 def _fetch(url, path):
-    import httpx
-    tmp = path.with_suffix(".part")
-    with httpx.stream("GET", url, timeout=120, follow_redirects=True) as r:
+    tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.part")
+    with _client().stream("GET", url) as r:
         r.raise_for_status()
         with open(tmp, "wb") as f:
             for chunk in r.iter_bytes(1 << 16):

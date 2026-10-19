@@ -135,6 +135,22 @@ def _reaper():
         time.sleep(max(1.0, min(30.0, LEASE_S / 2)))
 
 
+_summ = {"t": 0.0, "v": None, "store": None}
+_summ_lock = threading.Lock()
+SUMMARY_TTL_S = 10.0
+
+
+def _job_summaries():
+    """Job summaries, recomputed at most every SUMMARY_TTL_S. They aggregate every task and
+    result (~1 s on a 600 MB queue); each open dashboard tab polls every 5 s, in the same
+    process that serves the workers' claims and uploads."""
+    import copy
+    with _summ_lock:
+        if _summ["v"] is None or _summ["store"] is not S.store or time.time() - _summ["t"] > SUMMARY_TTL_S:
+            _summ["v"], _summ["t"], _summ["store"] = S.store.job_summaries(), time.time(), S.store
+        return copy.deepcopy(_summ["v"])
+
+
 def require_token(authorization: str | None = Header(None)):
     if not authorization or not authorization.startswith("Bearer ") or \
             not secrets.compare_digest(authorization[7:].strip(), S.token):
@@ -383,13 +399,13 @@ def _routes(app):
             w["stale_code"] = w["info"].get("code_version") != code_version()
         totals = {r["status"]: r["n"] for r in S.store.query("SELECT status, COUNT(*) AS n FROM tasks GROUP BY status")}
         events = S.store.query("SELECT * FROM events ORDER BY id DESC LIMIT 60")
-        return {"now": now, "code_version": code_version(), "workers": workers, "jobs": S.store.job_summaries(),
+        return {"now": now, "code_version": code_version(), "workers": workers, "jobs": _job_summaries(),
                 "totals": totals, "events": events,
                 "throughput": S.store.throughput(now - 86400, 600)}
 
     @app.get("/api/jobs/{job_id}")
     def job_detail(job_id: str):
-        jobs = [j for j in S.store.job_summaries() if j["id"] == job_id]
+        jobs = [j for j in _job_summaries() if j["id"] == job_id]
         if not jobs:
             raise HTTPException(404, "unknown job")
         job = jobs[0]

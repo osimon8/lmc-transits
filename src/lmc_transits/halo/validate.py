@@ -51,6 +51,7 @@ def run(payload, timeout=3600, log=print):
     from .vet import VetTaskConfig, _verdict, prepare
     star, cand = payload["star"], payload["cand"]
     sectors = []
+    tess.prefetch(star["sectors"], config.DATA_DIR / "cache")          # parallel; the loop below hits the cache
     for s in star["sectors"]:
         path = tess.download(s["uri"], config.DATA_DIR / "cache")
         t, f, e = tess.read_lightcurve(path, s["provenance"])

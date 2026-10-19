@@ -306,3 +306,24 @@ def test_light_curve_features_flag_a_dipper():
     assert fd["min_1h_sigma"] < -20 < fq["min_1h_sigma"]
     assert fd["n_dip_events"] >= 3 and fq["n_dip_events"] == 0         # one dip per sector
     assert fd["flat_skew"] < fq["flat_skew"]
+
+
+def test_search_batch_survives_one_bad_star(monkeypatch, tmp_path):
+    from lmc_transits.cluster.tasks import TaskContext
+    from lmc_transits.halo import handlers, tess
+    rng = np.random.default_rng(2)
+    good = _sectors(rng)
+    def fake_download(uri, cache_dir, retries=4):
+        if "bad" in uri:
+            raise OSError("simulated network failure")
+        return uri
+    monkeypatch.setattr(tess, "download", fake_download)
+    monkeypatch.setattr(tess, "prefetch", lambda *a, **k: None)
+    monkeypatch.setattr(tess, "read_lightcurve", lambda path, prov: (good[int(path[-1])][1], good[int(path[-1])][2], good[int(path[-1])][3]))
+    star = lambda tic, uri: {"tic": tic, "sectors": [{"uri": f"{uri}{k}", "provenance": "QLP", "sector": 10 + k, "exptime": 600.0} for k in range(3)]}
+    payload = {"stars": [star(1, "ok"), star(2, "bad"), star(3, "ok")]}
+    ctx = TaskContext("t", "t", {"snr_min": 9.0, "backend": "cpu"}, tmp_path)
+    r = handlers.tess_search(payload, ctx)
+    df = r.table.to_pandas()
+    assert set(df["tic"]) == {1, 2, 3} and (df.set_index("tic").loc[2, "disposition"] == "error")
+    assert r.summary["n_errors"] == 1

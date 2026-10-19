@@ -279,6 +279,10 @@ class MemoryGuard:
         return min(want, n)
 
 
+# Longest an update drain waits for running tasks before handing them back (seconds).
+DRAIN_GRACE_S = float(os.environ.get("LMC_DRAIN_GRACE_S", 90))
+
+
 # ---------------------------------------------------------------- worker main
 
 class Worker:
@@ -363,8 +367,10 @@ class Worker:
                     if cmd == "stop":
                         self.stop_now = True
                 if self.auto_update and r.get("code_version") not in (None, code_version()) and not self.draining:
-                    log(f"coordinator runs {r['code_version']}, we run {code_version()}: draining to update")
+                    log(f"coordinator runs {r['code_version']}, we run {code_version()}: draining to update "
+                        f"(up to {DRAIN_GRACE_S:.0f} s, then running tasks go back to the queue)")
                     self.draining = True
+                    self.drain_started = time.time()
                     self.exit_code = EXIT_UPDATE
                 for tid in r.get("lost", []):
                     log(f"task {tid} is no longer ours (cancelled or reassigned); its result will be ignored")
@@ -433,6 +439,14 @@ class Worker:
                     except Exception as e:      # never let housekeeping stop the worker
                         log(f"disk check failed: {e}")
                 if self.draining and not self.running:
+                    break
+                # An update drain waits at most DRAIN_GRACE_S: tasks are idempotent, and one slow
+                # task (a several-minute MAST inventory) once kept every slot idle for 11+ min.
+                if (self.draining and self.exit_code == EXIT_UPDATE and self.running
+                        and time.time() - getattr(self, "drain_started", time.time()) > DRAIN_GRACE_S):
+                    log(f"update drain: {len(self.running)} task(s) still running after {DRAIN_GRACE_S:.0f} s: "
+                        "returning them to the queue and updating now")
+                    self.stop_now = True
                     break
                 free_cpu = self.n_cpu - sum(1 for _, _, g in self.running.values() if g is None)
                 busy_gpu = {g for _, _, g in self.running.values() if g is not None}

@@ -60,15 +60,26 @@ def search_targets(inventory_job):
 
 
 def submit_search(coord, inventory_job="halo-inventory-v2", job_id="halo-search-v1", search_config=None,
-                  prefers_gpu=True, description="BLS search of halo stars in TESS", log=print, tics=None):
+                  prefers_gpu=True, description="BLS search of halo stars in TESS", log=print, tics=None,
+                  per_task=None, skip_done=False):
+    """per_task: stars per task. Each task has ~1 s of fixed cost (claim, result packaging,
+    upload); with parallel cached downloads a star's work is ~1-4 s, so one star per task
+    wasted a large share of the cluster. Default: 10 for the single-transit search, 4 for
+    BLS. skip_done: leave out stars the job already has results for (see repack)."""
     m = search_targets(inventory_job)
     if m.empty:
         log("no inventory results yet")
         return None
     if tics is not None:
         m = m[m["tic"].isin(set(int(t) for t in tics))]
+    if skip_done:
+        done = job_results(job_id, columns=["object_id"])
+        if len(done):
+            m = m[~m["tic"].isin(set(done["object_id"].astype("int64")))]
     cfg = {"window_days": 0.75, "bin_minutes": 10.0, "pmin": 0.5, "pmax": 20.0, "snr_min": 9.0,
            "backend": "auto", **(search_config or {})}
+    if per_task is None:
+        per_task = 10 if cfg.get("mode") == "single" else 4
     total = added = 0
     from . import badtimes
     bad_tab = pd.read_parquet(badtimes.OUT) if cfg.get("bad_times") and badtimes.OUT.exists() else None
@@ -88,7 +99,10 @@ def submit_search(coord, inventory_job="halo-inventory-v2", job_id="halo-search-
                     star[k] = v.item() if isinstance(v, np.generic) else v
             if cfg.get("bad_times") and pd.notna(r.get("ra")):
                 star["bad_times"] = badtimes.windows_for(star["sectors"], float(r["ra"]), float(r["dec"]), table=bad_tab)
-            payloads.append({"stars": [star]})
+            if payloads and len(payloads[-1]["stars"]) < per_task:
+                payloads[-1]["stars"].append(star)
+            else:
+                payloads.append({"stars": [star]})
         if not payloads:
             continue
         res = coord.submit(job_id, "tess_search", payloads, description=description,
@@ -215,6 +229,22 @@ def single_report(job_id="halo-single-v1", periodic_job="halo-search-v2", min_st
     out.parent.mkdir(parents=True, exist_ok=True)
     keep.to_parquet(out)
     return keep
+
+
+def repack(coord, job_id, inventory_job, per_task=None, log=print):
+    """Re-chunk a search job's remaining work: cancel its pending one-star tasks and resubmit
+    the stars it has no results for, several per task (same config; running tasks finish
+    normally). See submit_search(per_task)."""
+    real = coord.get(f"/api/jobs/{job_id}").json()
+    before = real["counts"].get("pending", 0)
+    coord.post(f"/api/jobs/{job_id}/action", json={"action": "cancel"})
+    r = submit_search(coord, inventory_job, job_id, real["config"], description=real.get("description") or job_id,
+                      log=log, per_task=per_task, skip_done=True, prefers_gpu=True)
+    pri = real.get("priority")
+    if pri is not None:
+        coord.post(f"/api/jobs/{job_id}/action", json={"action": "priority", "priority": pri})
+    log(f"{job_id}: {before} pending one-star tasks -> {r['added'] if r else 0} batched tasks")
+    return r
 
 
 def submit_null(coord, real_job="halo-search-v1", job_id=None, mode="invert", inventory_job="halo-inventory-v2",

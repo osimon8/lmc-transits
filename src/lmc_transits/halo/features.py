@@ -94,6 +94,7 @@ def tess_features(payload, ctx):
     t0 = time.time()
     for star in payload["stars"]:
         sectors = []
+        tess.prefetch(star["sectors"], ctx.cache_dir)          # parallel; the loop below hits the cache
         for s in star["sectors"]:
             try:
                 path = tess.download(s["uri"], ctx.cache_dir)

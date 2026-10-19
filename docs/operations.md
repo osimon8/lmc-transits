@@ -326,6 +326,27 @@ systemctl --user list-timers lmc-refresh.timer       # next run
 journalctl --user -u lmc-refresh -n 50               # what the last run did
 ```
 
+## Performance notes (2026-10-18)
+
+Measured, then fixed:
+- **Downloads** were ~0.7 s per light-curve file, nearly all connection setup, fetched one
+  sector at a time. A keep-alive HTTP client per process and a parallel `tess.prefetch()`
+  (8 threads) bring that to ~0.1 s per file: ~5× faster downloads.
+- **TESScut** cutouts now come straight from the FFI cubes in the AWS open-data bucket
+  (astrocut, range requests): bit-identical to the TESScut service's, ~2 s each, and no
+  throttle. The service remains the fallback.
+- **Transit model** compiled with numba (identical to 1e-15): a vetting task's compute
+  went from 14 s to 7 s, together with skipping depth measurements for neighbours too faint
+  to matter in the deblending.
+- **Several stars per task** (`submit_search(per_task=...)`; default 10 for the
+  single-transit search, 4 for BLS): each task has ~1 s of fixed cost. `jobs.repack()`
+  re-chunks a queued job's remaining work. In a batch, one failing star is recorded as
+  `disposition = "error"` instead of failing the others.
+- **Update drains** wait at most 90 s (`LMC_DRAIN_GRACE_S`), then return running tasks to
+  the queue: one slow inventory task once idled all of orion's slots for 11+ minutes.
+- **Dashboard**: job summaries are cached for 10 s on the coordinator (they took ~1 s per
+  poll, in the process that also serves the workers).
+
 ## Alerts
 
 The coordinator can tell you when:
