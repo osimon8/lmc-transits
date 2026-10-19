@@ -263,6 +263,11 @@ def cmd_halo_ephem(args):
     ephem.run(args.job)
 
 
+def cmd_halo_badtimes(args):
+    from .halo import badtimes
+    badtimes.build(args.job)
+
+
 def cmd_halo_calibrate(args):
     from .halo import calibrate
     if args.report:
@@ -492,6 +497,9 @@ def main(argv=None):
     x = hs.add_parser("ephem", help="ephemeris matching (Coughlin+2014): candidates vs every signal and catalogued EB/TOI")
     x.add_argument("--job", default="halo-search-v2")
     x.set_defaults(fn=cmd_halo_ephem)
+    x = hs.add_parser("badtimes", help="camera-wide bad times from coincident single dips -> halo/bad_times.parquet")
+    x.add_argument("--job", default="halo-single-v1", help="single-transit search job to build it from")
+    x.set_defaults(fn=cmd_halo_badtimes)
     x = hs.add_parser("calibrate", help="run search + vetting on TOIs with known answers (re-run after the inventory); --report")
     x.add_argument("--report", action="store_true", help="error rates of the search and of each vetting test")
     x.add_argument("--vet-job", default="calib-vet-v2", help="vetting job (a new id to re-vet under new rules)")

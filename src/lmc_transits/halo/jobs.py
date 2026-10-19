@@ -70,6 +70,8 @@ def submit_search(coord, inventory_job="halo-inventory-v2", job_id="halo-search-
     cfg = {"window_days": 0.75, "bin_minutes": 10.0, "pmin": 0.5, "pmax": 20.0, "snr_min": 9.0,
            "backend": "auto", **(search_config or {})}
     total = added = 0
+    from . import badtimes
+    bad_tab = pd.read_parquet(badtimes.OUT) if cfg.get("bad_times") and badtimes.OUT.exists() else None
     # Every population present (halo, control, calibration...); POP_PRIORITY only sets the order.
     pops = sorted(m["population"].dropna().unique(), key=lambda p: -POP_PRIORITY.get(p, 1))
     for pop in pops:
@@ -84,6 +86,8 @@ def submit_search(coord, inventory_job="halo-inventory-v2", job_id="halo-search-
                 if k in r and pd.notna(r[k]):
                     v = r[k]
                     star[k] = v.item() if isinstance(v, np.generic) else v
+            if cfg.get("bad_times") and pd.notna(r.get("ra")):
+                star["bad_times"] = badtimes.windows_for(star["sectors"], float(r["ra"]), float(r["dec"]), table=bad_tab)
             payloads.append({"stars": [star]})
         if not payloads:
             continue
@@ -471,6 +475,10 @@ def vet_report(coord, search_job="halo-search-v1", vet_job=None, null_job=None, 
     atl = json.loads(ap.read_text()) if ap.exists() else {}
     from .ephem import verdicts as ephem_verdicts
     eph = ephem_verdicts(search_job)          # lmc halo ephem (Coughlin+2014 ephemeris matching)
+    from . import badtimes
+    bad_tab = pd.read_parquet(badtimes.OUT) if badtimes.OUT.exists() else None
+    from .gaia import all_targets
+    pos = all_targets(log=lambda *a: None).set_index("source_id")[["ra", "dec"]]
     out, ann = [], []
     for r in rows:
         rep = r["extra"]["report"]
@@ -490,6 +498,9 @@ def vet_report(coord, search_job="halo-search-v1", vet_job=None, null_job=None, 
                 tests.append(z)
         if tab is not None:
             tests.append(null_verdict(r["snr"], r["period"], int(r["object_id"]), tab, null_by_tic, ranges))
+        sid = int(rep.get("source_id") or 0)
+        if bad_tab is not None and sid in pos.index:          # lmc halo badtimes (camera-wide systematics)
+            tests.append(badtimes.verdict(rep.get("events") or [], *pos.loc[sid], table=bad_tab))
         verdict = combine(tests)
         status = kn["status"].get(int(r["object_id"]))
         out.append({"object_id": int(r["object_id"]), "known": status, "verdict": verdict, "snr": r["snr"], "period": r["period"],
@@ -515,7 +526,7 @@ def vet_report(coord, search_job="halo-search-v1", vet_job=None, null_job=None, 
 # Order in which a failed test is reported as *the* reason a candidate was rejected: the
 # most decisive evidence first (the dip is on another star), then the light curve itself.
 REJECT_ORDER = ["ztf", "atlas", "pixels", "products", "aperture", "centroid", "gaia_rv", "events", "halves", "detrending",
-                "null", "ephem", "physics", "timing", "single_event", "asymmetry", "model_fit", "shape", "neighbours"]
+                "null", "ephem", "badtimes", "physics", "timing", "single_event", "asymmetry", "model_fit", "shape", "neighbours"]
 EXPLAINED = {"known_planet": "already a confirmed planet", "toi": "already a TOI", "known_fp": "already a TOI false positive",
              "known_pc": "already a candidate elsewhere (CTOI / published list)", "known_eb": "catalogued eclipsing binary",
              "contaminated": "neighbour with the same period", "known_binary": "catalogued binary",
@@ -666,6 +677,8 @@ SEARCH_V2 = {"window_days": 0.75, "bin_minutes": 10.0, "pmin": 0.5, "pmax": 20.0
 # signal-to-pink-noise recorded for every signal (snr_pink; its threshold is chosen from the
 # null tests and injections afterwards rather than guessed now).
 SEARCH_V3 = {**SEARCH_V2, "alias_refit": 0.05}
+# v4: v3 plus camera-wide bad times masked before the search (halo/badtimes.py).
+SEARCH_V4 = {**SEARCH_V3, "bad_times": True}
 
 
 def submit_control(coord, inventory_job="control-inventory-v1", search_job="control-search-v2", log=print):

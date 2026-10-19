@@ -52,6 +52,8 @@ class TessSearchConfig:
     alias_refit: float = 0.0
     # v3: signals with signal-to-pink-noise below this become noise (PipelineConfig.pink_snr_min).
     pink_snr_min: float = 0.0
+    # v4: drop the star's camera-wide bad times (payload star["bad_times"], halo/badtimes.py).
+    bad_times: bool = False
     # Multi-signal search: the payload's star["mask"] lists known signals ({period, t0 (MJD),
     # duration}); their transits are cut out (+-mask_widths durations) before searching, and
     # up to ``multi`` further signals are found, each masked in turn (see search_masked).
@@ -99,6 +101,20 @@ def bin_lightcurve(t, f, e, minutes):
     eb = 1.0 / np.sqrt(sw)
     keep = cnt >= max(1, int(0.5 * np.median(cnt)))
     return tb[keep], fb[keep], eb[keep]
+
+
+def drop_bad_times(sectors, windows):
+    """Remove points inside bad windows [[t_start, t_end], ...] (BTJD)."""
+    if not windows:
+        return sectors
+    w = np.asarray(windows, float)
+    out = []
+    for sector, t, f, e, exptime in sectors:
+        bad = np.zeros(len(t), bool)
+        for a, b in w:
+            bad |= (t >= a) & (t <= b)
+        out.append((sector, t[~bad], f[~bad], e[~bad], exptime))
+    return out
 
 
 def build_frame(tic, sectors, cfg: TessSearchConfig):

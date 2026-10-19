@@ -23,6 +23,7 @@ the comparison with published searches is in [literature-comparison.md](literatu
 | ATLAS forced photometry server (Tonry et al. 2018; Shingles et al. 2021) | Ground-based check in the south | `halo/atlas.py` |
 | SIMBAD (Wenger et al. 2000) | Known object types | `halo/known.py` |
 | hips2fits / DSS2 (CDS) | Finding charts | `halo/followup.py` |
+| tess-point (Burke et al. 2020, ascl:2003.001) | Which TESS camera saw a star in a sector | `halo/badtimes.py` |
 
 ## Catalogues used in the known-object check (`halo/known.py`)
 

@@ -285,3 +285,13 @@ def test_occurrence_recovers_rate():
     rr = ratio(tab, "halo", "disc")
     x = rr[(rr.R_earth == "14-22") & (rr.P_days == "1-3")].iloc[0]
     assert 0.025 < x.p_a_lower < 0.975          # same true rate: no significant difference
+
+
+def test_drop_bad_times():
+    from lmc_transits.halo.search import drop_bad_times
+    t = np.arange(0, 10, 0.1)
+    secs = [(1, t, np.ones_like(t), np.ones_like(t), 600.0)]
+    out = drop_bad_times(secs, [[2.0, 3.0], [7.05, 7.25]])
+    tt = out[0][1]
+    assert not ((tt >= 2.0) & (tt <= 3.0)).any() and not ((tt >= 7.05) & (tt <= 7.25)).any()
+    assert len(tt) == len(t) - 11 - 2

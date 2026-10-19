@@ -11,7 +11,7 @@ import pyarrow as pa
 
 from ..cluster.tasks import TaskResult
 from . import tess
-from .search import TessSearchConfig, diagnostic_png, search, search_masked, search_single
+from .search import TessSearchConfig, diagnostic_png, drop_bad_times, search, search_masked, search_single
 
 STAR_EXTRA = ["source_id", "population", "chem", "gse_kin", "retro_kin", "mh_gspspec", "alphafe_gspspec",
               "v_toomre", "lz", "ecc", "phot_g_mean_mag", "Tmag", "Teff", "rad", "mass", "contratio"]
@@ -67,6 +67,8 @@ def tess_search(payload, ctx):
             sectors.append((int(s["sector"]), t, f, e, float(s["exptime"])))
         t_dl += time.time() - t0
         t0 = time.time()
+        if cfg.bad_times and star.get("bad_times"):
+            sectors = drop_bad_times(sectors, star["bad_times"])
         if cfg.mode == "single":
             row, lc, res = search_single(tic, sectors, star, cfg)
         elif star.get("mask"):
