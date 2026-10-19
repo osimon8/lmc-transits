@@ -17,7 +17,7 @@ from .. import config
 from .bls import SearchConfig, band_factor_array, multiband_bls
 from .io import iter_objects, load_magnitudes
 from .preprocess import PrepConfig, prepare_frame
-from .vetting import VetConfig, vet
+from .vetting import VetConfig, disposition, vet
 
 
 @dataclass
@@ -39,6 +39,36 @@ class PipelineConfig:
     # Signal-to-pink-noise (Pont et al. 2006; Hartman & Bakos 2016; as in QLP and LEO-Vetter):
     # signals below this become "noise" with flag low_pink_snr. 0 = only record snr_pink.
     pink_snr_min: float = 0.0
+    # Decide the EB tests (secondary eclipse, eccentric secondary, odd/even) with red noise
+    # included in their errors (red_noise_eb_metrics). The red-noise decision is always
+    # recorded (disposition_red, flags_red); this switch makes it the one used.
+    red_noise_eb: bool = False
+
+
+def red_noise_eb_metrics(m, sig_r):
+    """Copy of the vetting metrics with the secondary-eclipse and odd/even significances
+    recomputed with red noise: each box average over N transits gets sigma_r^2 / N added to
+    its white-noise variance (the pink-noise model of Pont et al. 2006, as in pink_snr).
+    The white-noise versions call 9% of injected planets "likely EB" overall, and 27-47% on
+    hosts above 1.6 R_sun (inject-v2; 754 'secondary', 688 'secondary_eccentric' flags, on
+    planets that have no secondary eclipse at all)."""
+    r = dict(m)
+    if not (np.isfinite(sig_r) and sig_r > 0):
+        return r
+    n = max(int(m.get("n_events") or 0), 1)
+
+    def deflate(depth, snr, extra_var):
+        if not (np.isfinite(depth) and np.isfinite(snr)) or snr == 0:
+            return snr
+        err_w = abs(depth / snr)
+        return float(depth / np.sqrt(err_w**2 + extra_var))
+    r["sec_snr"] = deflate(m.get("sec_depth", np.nan), m.get("sec_snr", np.nan), sig_r**2 / n)
+    r["sec_scan_snr"] = deflate(m.get("sec_scan_depth", np.nan), m.get("sec_scan_snr", np.nan), sig_r**2 / n)
+    diff = m.get("depth_odd", np.nan) - m.get("depth_even", np.nan)
+    oe = m.get("odd_even_sigma", np.nan)
+    if np.isfinite(diff) and np.isfinite(oe) and oe > 0:
+        r["odd_even_sigma"] = abs(deflate(diff, oe, sig_r**2 * 4 / n))   # odd and even each have ~N/2 transits
+    return r
 
 
 def _empty_row(object_id, n_raw, n_used, reason):
@@ -98,6 +128,12 @@ def process_star(df, mag_r=np.nan, cfg: PipelineConfig | None = None, return_det
         period, t0, alias, m = _alias_refit(lc, k, best, m, mag_r, cfg, rstar, mstar)
     snr_pink, sig_w, sig_r = pink_snr(lc, period, t0, best.duration, m.get("depth"))
     m["snr_pink"], m["sigma_white"], m["sigma_red"] = snr_pink, sig_w, sig_r
+    mr = red_noise_eb_metrics(m, sig_r)
+    m["flags_red"], m["disposition_red"] = disposition(mr, cfg.vet)
+    m["sec_snr_red"], m["sec_scan_snr_red"], m["odd_even_sigma_red"] = mr["sec_snr"], mr["sec_scan_snr"], mr["odd_even_sigma"]
+    if cfg.red_noise_eb:
+        m["flags_white"], m["disposition_white"] = m["flags"], m["disposition"]
+        m["flags"], m["disposition"] = m["flags_red"], m["disposition_red"]
     if cfg.pink_snr_min and np.isfinite(snr_pink) and snr_pink < cfg.pink_snr_min and m.get("disposition") != "noise":
         m["disposition"] = "noise"
         m["flags"] = ",".join([f for f in m["flags"].split(",") if f] + ["low_pink_snr"])

@@ -187,3 +187,15 @@ def deblend_test(tic, ra, dec, gaia_target, neighbours, cubes, period, t0, dur, 
     return _verdict("deblend", "n/a" if tgt["snr"] < 3 else "warn",
                     f"target {1e6 * tgt['depth']:.0f} +- {1e6 * tgt['err']:.0f} ppm ({ratio_t:.2f}x expected); "
                     "no neighbour shows the eclipse either", **nums), rows
+
+
+def recheck(test):
+    """Re-apply the physical-depth rule (0 < depth <= 1) to a deblend verdict stored before
+    it existed (2026-10-19): a fail whose named culprits are all unphysical becomes n/a."""
+    if test.get("verdict") != "fail" or not test.get("culprits"):
+        return test
+    ok = [c for c in test["culprits"] if 0 < (c.get("depth") or 0) <= 1.0]
+    if ok:
+        return test
+    return dict(test, verdict="n/a", reason="deblending unreliable: the blamed neighbour's measured eclipse is unphysical "
+                f"({100 * test['culprits'][0]['depth']:.0f}%: its fitted flux is near zero); was: " + test["reason"][:120])

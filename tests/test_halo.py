@@ -368,3 +368,33 @@ def test_leo_verdict_mapping():
     v = verdict({"disposition": "FP", "fa_failed": [], "fp_failed": ["odd_even: FP: odd-even transit differences",
                                                                      "large: FP: radius too large"]})
     assert v["verdict"] == "fail" and "radius too large" in v["reason"]
+
+
+def test_leo_nan_secondary_not_unphysical():
+    from lmc_transits.halo.leo import verdict
+    m = {"transit_aRs": 8.0, "aRs": 7.0, "q": 0.05, "trap_qtran": 0.06, "sig_sec": None}
+    e = {"disposition": "FA", "fa_failed": ["unphysical_duration: FA: unphysical transit orbit"], "fp_failed": [], "metrics": m}
+    assert verdict(e)["verdict"] == "pass"
+    e["metrics"] = dict(m, aRs=1.5)
+    assert verdict(e)["verdict"] == "fail"
+
+
+def test_deblend_recheck_unphysical():
+    from lmc_transits.halo.deblend import recheck
+    t = {"test": "deblend", "verdict": "fail", "reason": "x", "culprits": [{"depth": 8.0}]}
+    assert recheck(t)["verdict"] == "n/a"
+    t["culprits"] = [{"depth": 8.0}, {"depth": 0.1}]
+    assert recheck(t)["verdict"] == "fail"
+
+
+def test_red_noise_eb_metrics_only_weakens():
+    import numpy as np
+
+    from lmc_transits.detect.pipeline import red_noise_eb_metrics
+    m = {"n_events": 4, "sec_depth": 3e-4, "sec_snr": 4.0, "sec_scan_depth": 4e-4, "sec_scan_snr": 6.0,
+         "depth_odd": 2.0e-3, "depth_even": 1.6e-3, "odd_even_sigma": 4.0}
+    r = red_noise_eb_metrics(m, 2e-4)
+    assert r["sec_snr"] < 4.0 and r["sec_scan_snr"] < 6.0 and r["odd_even_sigma"] < 4.0
+    # white-noise error 7.5e-5; red adds 2e-4/sqrt(4) = 1e-4 in quadrature -> 1.25e-4
+    assert np.isclose(r["sec_snr"], 3e-4 / 1.25e-4)
+    assert red_noise_eb_metrics(m, np.nan)["sec_snr"] == 4.0

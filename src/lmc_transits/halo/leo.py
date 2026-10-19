@@ -112,6 +112,20 @@ def check(payloads, out_path, parallel=2, log=print):
 FAIL_REASONS = {"unphysical_duration", "large"}
 
 
+def _duration_unphysical(m):
+    """LEO's unphysical_duration without its ``isnan(sig_sec)`` clause. That clause treats a
+    secondary-eclipse search that returned no number as an unphysical orbit: it fired on 17
+    of 88 halo-search-v2 candidates and on none of 501 calibration TOIs (faint, sparse light
+    curves). A missing measurement isn't evidence; the other clauses are kept as LEO has them
+    (Kunimoto et al. 2025, leo_vetter/thresholds.py)."""
+    g = lambda k: float(m[k]) if m.get(k) is not None else np.nan
+    if not m:
+        return True                       # no metrics stored: keep LEO's call
+    low_ars = g("transit_aRs") < 1.5 or g("aRs") < 2
+    long_dur = g("q") / g("trap_qtran") < 0.6 or g("trap_qtran") > 0.5
+    return bool(low_ars or long_dur)
+
+
 def verdict(entry):
     """vet_report test "leo" from one cached LEO-Vetter result."""
     from .vet import _verdict
@@ -121,6 +135,8 @@ def verdict(entry):
     for x in entry.get("fa_failed", []) + entry.get("fp_failed", []):
         if "error" not in x:
             reasons[x.split(":", 1)[0]] = x.split(": ", 1)[-1]
+    if "unphysical_duration" in reasons and not _duration_unphysical(entry.get("metrics") or {}):
+        del reasons["unphysical_duration"]          # it fired only because LEO's secondary search returned NaN
     nums = dict(leo_disposition=entry["disposition"], leo_failed=sorted(reasons))
     hard = sorted(set(reasons) & FAIL_REASONS)
     if hard:

@@ -521,6 +521,8 @@ def vet_report(coord, search_job="halo-search-v1", vet_job=None, null_job=None, 
         rep = r["extra"]["report"]
         tests = [t for t in rep["tests"] if t["test"] != "null"]
         # Rules refined after the vetting job ran are re-applied here (vet.py applies them too).
+        from .deblend import recheck as deblend_recheck
+        tests = [deblend_recheck(t) if t["test"] == "deblend" else t for t in tests]
         pix = next((t for t in tests if t["test"] == "pixels"), None)
         if pix is not None:
             new = vet.pixel_offset_rule(pix)

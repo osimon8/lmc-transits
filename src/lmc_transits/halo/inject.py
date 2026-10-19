@@ -80,15 +80,19 @@ def tess_inject(payload, ctx):
         dur = transit_duration(P, rstar, mstar, pl["b"])
         row, _, _ = search(tic, inject_box(sectors, P, t0, depth, dur), star, cfg)
         found_p, found_t0 = row.get("period"), row.get("t0")
-        k = None
-        if row.get("disposition") == "candidate" and found_p and np.isfinite(found_p):
-            k = matches(found_p, found_t0 - BTJD_TO_MJD, P, t0, dur)
+        k = k_red = None
+        if found_p and np.isfinite(found_p):
+            km = matches(found_p, found_t0 - BTJD_TO_MJD, P, t0, dur)
+            k = km if row.get("disposition") == "candidate" else None
+            k_red = km if row.get("disposition_red") == "candidate" else None
         rows.append({"tic": tic, "source_id": str(star.get("source_id")), "population": star.get("population"),
                      "tmag": star.get("Tmag"), "rstar": rstar, "n_sectors": len(sectors),
                      "inj_period": P, "inj_rp_rjup": pl["rp_rjup"], "inj_depth": depth, "inj_duration": dur, "inj_b": pl["b"],
                      "found_period": found_p, "found_snr": row.get("snr"), "found_disposition": row.get("disposition"),
                      "found_flags": row.get("flags"), "pmax_searched": row.get("pmax_searched"),
-                     "recovered": k is not None, "alias": k})
+                     "recovered": k is not None, "alias": k,
+                     "found_disposition_red": row.get("disposition_red"), "found_flags_red": row.get("flags_red"),
+                     "recovered_red": k_red is not None})
     df = pd.DataFrame(rows)
     df["alias"] = df["alias"].astype("float64")
     return TaskResult(table=pa.Table.from_pandas(df, preserve_index=False),

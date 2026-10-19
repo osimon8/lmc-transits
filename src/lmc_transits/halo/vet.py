@@ -450,7 +450,7 @@ def test_detrending(sectors, period, t0, dur):
     return _verdict("detrending", "pass", f"same signal with {len(res)} detrendings (SNR {lo:.1f}-{snrs.max():.1f})", **nums)
 
 
-def test_products(tic, used, period, t0, dur, events, cache_dir, window=0.75, max_sectors=4, log=print):
+def test_products(tic, used, period, t0, dur, events, cache_dir, window=0.75, max_sectors=4, log=print, invert=False):
     """Is the dip in other, independent reductions of the same data? For the sectors with
     the most transits, measure the dip in every other available product (TGLC, TESS-SPOC,
     QLP, SPOC) and compare with the product the search used. TGLC fits and subtracts
@@ -474,6 +474,8 @@ def test_products(tic, used, period, t0, dur, events, cache_dir, window=0.75, ma
         def depth(prod):
             path = tess.download(prod["uri"], cache_dir)
             t, f, e = tess.read_lightcurve(path, prod["provenance"])
+            if invert:
+                f = mirror(f)
             return _depth_at([(sec, t, f, e, prod["exptime"])], period, t0, dur, "biweight", window)
         try:
             d0, e0 = depth(prim[0])
@@ -769,7 +771,7 @@ def tesscut(coord, size, sector, cache_dir, log=print, attempts=5):
 
 
 def pixel_test(tic, ra, dec, gaia_target, neighbours, sector_list, period, t0, dur, depth, cfg: VetTaskConfig, cache_dir, log=print,
-               inject=None):
+               inject=None, invert=False):
     """TESScut difference images for the sectors with the most transits. Returns (verdict,
     figure data per sector)."""
     import astropy.units as u
@@ -806,6 +808,8 @@ def pixel_test(tic, ra, dec, gaia_target, neighbours, sector_list, period, t0, d
             wcs = WCS(h[2].header)
         if inject:
             cube = _inject_cube(cube, cube_t, q, wcs, ra, dec, gaia_target, inject, neighbours)
+        if invert:
+            cube = mirror_cube(cube, q)
         res = difference_image(cube_t, cube, q, period, t0, dur)
         if res is None:
             continue
@@ -982,6 +986,14 @@ def inject_model(t, inj):
     """Relative flux of an injected transit (limb-darkened model) at times t (BTJD).
     inj: {period, t0_btjd, p (Rp/R*), a (a/R*), b}."""
     return transit_model(np.asarray(t, float), inj["t0_btjd"], inj["period"], inj["p"], inj["a"], inj["b"])
+
+
+def mirror_cube(cube, q):
+    """Each pixel's time series mirrored about its median over good frames (see mirror)."""
+    good = (q == 0) & np.all(np.isfinite(cube), axis=(1, 2))
+    if good.sum() < 10:
+        return cube
+    return 2.0 * np.median(cube[good], axis=0)[None, :, :] - cube
 
 
 def _inject_cube(cube, cube_t, q, wcs, ra, dec, gaia_target, inj, neighbours=None):
@@ -1226,7 +1238,7 @@ def gaia_rv_test(g, period, mstar):
     return _verdict("gaia_rv", "pass", f"RUWE {ruwe:.2f}, no RV variability detected{lim}" if ruwe else f"no RV variability detected{lim}", **nums)
 
 
-def _deblend(tic, gaia, star, g_t, nb, order, P, t0, dur, depth, cfg, ctx, inj):
+def _deblend(tic, gaia, star, g_t, nb, order, P, t0, dur, depth, cfg, ctx, inj, inv=False):
     """Deblended per-star light curves (halo/deblend.py) from the cutouts the pixel test cached."""
     from astropy.io import fits
     from astropy.wcs import WCS
@@ -1246,6 +1258,8 @@ def _deblend(tic, gaia, star, g_t, nb, order, P, t0, dur, depth, cfg, ctx, inj):
                                     np.asarray(d["QUALITY"]), WCS(h[2].header))
             if inj:
                 cube = _inject_cube(cube, ct, q, wcs, ra, dec, target, inj, nb)
+            if inv:
+                cube = mirror_cube(cube, q)
             cubes.append((int(sector), ct, cube, q, wcs))
         v, rows = deblend_test(tic, ra, dec, target, nb, cubes, P, t0, dur, depth)
     except Exception as e:          # a new test must never sink the whole vetting task
@@ -1264,6 +1278,16 @@ def combine(tests):
 
 # ---------------------------------------------------------------- task handler
 
+def mirror(x):
+    """A series mirrored about its median: dips become brightenings and vice versa. Vetting
+    with payload["invert"] applies it to everything a test reads (light curves, aperture
+    fluxes, centroids, other products, pixel cubes), so the inverted light curves' search
+    signals go through exactly the vetting real ones do: the null test's vetter
+    effectiveness E (Thompson et al. 2018, Kepler DR25)."""
+    x = np.asarray(x, float)
+    return 2.0 * np.nanmedian(x) - x
+
+
 def tess_vet(payload, ctx):
     """payload: {"star": search payload star + gaia fields, "cand": {period, t0_btjd, duration,
     depth, snr}, "gaia": {...}, "neighbours": [...]}"""
@@ -1277,6 +1301,7 @@ def tess_vet(payload, ctx):
     tic = int(star["tic"])
     P, t0, dur, depth = float(cand["period"]), float(cand["t0_btjd"]), float(cand["duration"]), float(cand["depth"])
     inj = payload.get("inject")            # injection-recovery of the vetting (see inject_model)
+    inv = bool(payload.get("invert"))      # null test: vet a signal found in the inverted light curve
     sectors, extras = [], []
     tess.prefetch(star["sectors"], ctx.cache_dir)          # parallel; the loop below hits the cache
     for s in star["sectors"]:
@@ -1284,9 +1309,15 @@ def tess_vet(payload, ctx):
         t, f, e = tess.read_lightcurve(path, s["provenance"])
         if inj:
             f = f * inject_model(t, inj)
+        if inv:
+            f = mirror(f)
         sectors.append((int(s["sector"]), t, f, e, float(s["exptime"])))
         try:
             ex = read_extra(path, s["provenance"])
+            if inv:
+                for k in ex:
+                    if k != "t":
+                        ex[k] = mirror(ex[k])
             if inj:
                 m = inject_model(ex["t"], inj)
                 for k in ("sml", "mid", "lag"):          # an on-target dip: same fraction in every aperture
@@ -1313,7 +1344,8 @@ def tess_vet(payload, ctx):
     tests.append(test_centroid(extras, P, t0, dur, depth))
     if lc is not None:
         tests.append(test_detrending(sectors, P, t0, dur))
-        tests.append(test_products(tic, star["sectors"], P, t0, dur, events, ctx.cache_dir, cfg.window_days, log=ctx.log))
+        tests.append(test_products(tic, star["sectors"], P, t0, dur, events, ctx.cache_dir, cfg.window_days, log=ctx.log,
+                                   invert=inv))
     gaia = payload.get("gaia") or {}
     nb = payload.get("neighbours") or []
     g_t = gaia.get("g")
@@ -1348,7 +1380,7 @@ def tess_vet(payload, ctx):
     try:
         pv, panels = pixel_test(tic, gaia.get("ra", star.get("ra")), gaia.get("dec", star.get("dec")),
                                 {"source_id": star.get("source_id"), "pmra": gaia.get("pmra"), "pmdec": gaia.get("pmdec"),
-                                 "g": g_t}, nb, order, P, t0, dur, depth, cfg, ctx.cache_dir, ctx.log, inject=inj)
+                                 "g": g_t}, nb, order, P, t0, dur, depth, cfg, ctx.cache_dir, ctx.log, inject=inj, invert=inv)
     except TesscutUnavailable:
         raise
     except Exception as e:
@@ -1357,7 +1389,7 @@ def tess_vet(payload, ctx):
     tests = settle_centroid(tests, pv)
     tests.append(pv)
     tests.append(settle_neighbours(nt, pv))
-    tests.append(_deblend(tic, gaia, star, g_t, nb, order, P, t0, dur, depth, cfg, ctx, inj))
+    tests.append(_deblend(tic, gaia, star, g_t, nb, order, P, t0, dur, depth, cfg, ctx, inj, inv))
     if panels:
         files[f"tic{tic}_pixels.png"] = pixel_figure(tic, panels, pv)
     verdict = combine(tests)

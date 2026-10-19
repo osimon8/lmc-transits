@@ -52,6 +52,8 @@ class TessSearchConfig:
     alias_refit: float = 0.0
     # v3: signals with signal-to-pink-noise below this become noise (PipelineConfig.pink_snr_min).
     pink_snr_min: float = 0.0
+    # v5: decide the EB tests with red noise in their errors (PipelineConfig.red_noise_eb).
+    red_noise_eb: bool = False
     # v4: drop the star's camera-wide bad times (payload star["bad_times"], halo/badtimes.py).
     bad_times: bool = False
     # Multi-signal search: the payload's star["mask"] lists known signals ({period, t0 (MJD),
@@ -152,7 +154,7 @@ def pipeline_config(cfg: TessSearchConfig, df):
         search=SearchConfig(pmin=cfg.pmin, pmax=pmax, band_factors={}, backend=cfg.backend,
                             min_baseline=None),
         vet=vet, min_points=200, max_gap_frac=cfg.max_gap_frac, alias_refit=cfg.alias_refit,
-        pink_snr_min=cfg.pink_snr_min)
+        pink_snr_min=cfg.pink_snr_min, red_noise_eb=cfg.red_noise_eb)
 
 
 def null_transform(sectors, mode, seed=0):
