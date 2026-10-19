@@ -10,6 +10,47 @@ numbers remain reproducible.
 
 ---
 
+## 2026-10-18 evening: literature comparison and what we took from it
+
+Research write-up: [literature-comparison.md](literature-comparison.md); every source:
+[references.md](references.md).
+- **Bashi, Kunimoto et al. 2026** (arXiv:2605.19000) ran essentially our Track A (Gaia DR3
+  halo dwarfs, TESS QLP, BLS, LEO-Vetter). Cross-checks:
+  - TIC 7262939: their FP is one of our 18 halo EBs.
+  - TIC 263176654: their accreted candidate; we found it at half its period and called it an
+    EB. That led to the alias refits.
+  - TIC 421991589: their in-situ candidate isn't in our target list.
+  - TOI-324.01: likely an EB, so its regression label was changed.
+- **Implemented:**
+  - period-alias refits (search-v3);
+  - transit-masked detrending in vetting, with a window ≥ 3 durations (an 11-h transit
+    lost 89% of its depth to the 0.75-d window);
+  - Bashi+2026 in the known-object check;
+  - scrambled-orbit null test (`halo-search-v2-null-scramble`, running);
+  - four LEO-style tests (single-event domination, asymmetry centred on the fitted
+    mid-time, transit-vs-line ΔAIC, odd/even timing);
+  - LEO-Vetter as an independent second vetter (`lmc halo leo`);
+  - pink-noise SNR (search-v3);
+  - ephemeris matching (`lmc halo ephem`);
+  - occurrence-rate method (`halo/occurrence.py`).
+- **Ephemeris matching:** 37 halo candidates share TESS-orbit-period epochs with signals on
+  other stars (scattered light: the new `ephem` test fails them when ≥ 3 stars share it).
+  The shortlist matches nothing. A first apparent match of TIC 1735640 with a 60%-deep
+  Prša EB 1.6° away was ruled out: periods differ by 3.8e-4 (20× the error), and the
+  durations are 7.4 h vs 1.3 h.
+- **LEO-Vetter on our light curves** (first 310 calibration TOIs): keeps 84% of confirmed
+  planets (our rules: 73%), but rejects only 70% of FPs (ours: 80%; it has no pixel tests).
+  The two vetters are complementary.
+- **Validation v4** (final rules before tonight's additions): confirmed planets wrongly
+  rejected 27% (morning: 41%); injected halo planets 14.3% (26.2%); FPs rejected 80%
+  (1% pass outright). v5 (with tonight's tests) is running.
+- **ML training set** (`halo/mltrain.py`): 3,444 stars (747 TOI planets, 848 TOI FPs,
+  766 Prša EBs, 1,083 Tey+2023 false alarms) plus 1,000 injected halo planets; the
+  643 calibration TOIs are held out as the test set.
+- **orion ran out of memory** (worker 10 slots + analyses): swap full, OOM kills, Tailscale
+  stalls, dropped remote connections. Worker now 6 slots plus a memory guard;
+  `~/network/increase-swap.sh` is pending (sudo).
+
 ## 2026-10-18 13:00: injection findings, safe releases
 
 - **inject-vet-v1 breakdown** (300 synthetic 0.4–1.5 R_J planets, 168 with event SNR ≥ 9):
