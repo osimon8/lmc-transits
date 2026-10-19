@@ -250,6 +250,14 @@ def cmd_halo_leo(args):
         leo.check(pl, _config.DATA_DIR / "jobs" / args.job / "leo.json", args.parallel)
 
 
+def cmd_halo_mltrain(args):
+    from .halo import mltrain
+    if args.build:
+        mltrain.build(refresh=args.refresh)
+    if args.submit:
+        mltrain.submit(_coord(args))
+
+
 def cmd_halo_calibrate(args):
     from .halo import calibrate
     if args.report:
@@ -471,6 +479,11 @@ def main(argv=None):
     x.add_argument("--calib", action="store_true", help="run on the calibration TOIs")
     x.add_argument("--parallel", type=int, default=2)
     x.set_defaults(fn=cmd_halo_leo)
+    x = hs.add_parser("mltrain", help="ML training set: TOIs, Prsa EBs, Tey false alarms, injected halo planets (--build, --submit)")
+    x.add_argument("--build", action="store_true", help="labelled list + Gaia hosts")
+    x.add_argument("--refresh", action="store_true")
+    x.add_argument("--submit", action="store_true", help="inventory, then (re-run) the vetting job")
+    x.set_defaults(fn=cmd_halo_mltrain)
     x = hs.add_parser("calibrate", help="run search + vetting on TOIs with known answers (re-run after the inventory); --report")
     x.add_argument("--report", action="store_true", help="error rates of the search and of each vetting test")
     x.add_argument("--vet-job", default="calib-vet-v2", help="vetting job (a new id to re-vet under new rules)")

@@ -92,8 +92,8 @@ def payloads(n=300, inventory_job="halo-inventory-v2", seed=11, log=print):
     return out
 
 
-def submit(coord, job_id="inject-vet-v1", n=300, log=print):
-    pl = payloads(n, log=log)
+def submit(coord, job_id="inject-vet-v1", n=300, seed=11, log=print):
+    pl = payloads(n, seed=seed, log=log)
     r = coord.submit(job_id, "tess_vet", pl, description="injection-recovery of the vetting: synthetic planets on halo stars",
                      config={"cutout_size": 15, "max_pixel_sectors": 4}, priority=3, max_attempts=4)
     log(f"{job_id}: {r['submitted']} injected planets ({r['added']} new)")

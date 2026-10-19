@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 
 POPULATIONS = ["accreted", "unclassified", "in_situ", "disc", "thin_disc", "thick_disc",
-               "calib_planet", "calib_fp", "calib_fa"]
+               "calib_planet", "calib_fp", "calib_fa", "ml_planet", "ml_fp", "ml_eb", "ml_fa"]
 STATUSES = ["none", "pending", "leased", "done", "failed", "cancelled"]
 DISPOSITIONS = ["", "candidate", "likely_eb", "insufficient_events"]
 KNOWN = ["", "new", "known_planet", "toi", "known_fp", "known_eb", "contaminated", "known_host",
@@ -42,7 +42,8 @@ def _targets_cached(paths: tuple, mtimes: tuple):
     return t.set_index("sid", drop=False)
 
 
-TARGET_FILES = ("targets.parquet", "control_targets.parquet", "expanded_targets.parquet", "calib_targets.parquet")
+TARGET_FILES = ("targets.parquet", "control_targets.parquet", "expanded_targets.parquet", "calib_targets.parquet",
+                "mltrain_targets.parquet")
 
 
 def targets(data_dir):
