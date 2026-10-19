@@ -47,7 +47,10 @@ def draw_planet(rng, star, tmin, tmax):
     return {"period": P, "t0_btjd": t0, "p": p, "a": float(a), "b": b, "rp_rjup": rp_rj, "duration": dur, "depth": depth}
 
 
-def payloads(n=300, inventory_job="halo-inventory-v2", seed=11, log=print):
+def payloads(n=300, inventory_job="halo-inventory-v2", seed=11, log=print, kind="planet"):
+    """kind "planet": a planet on the target. kind "neb": the same light-curve dip, but the
+    light in the pixel cubes is lost by a Gaia neighbour 25-150" away (a nearby eclipsing
+    binary), bright enough that its own eclipse stays below 60%."""
     from . import known
     from .gaia import all_targets
     from .jobs import search_targets
@@ -86,14 +89,23 @@ def payloads(n=300, inventory_job="halo-inventory-v2", seed=11, log=print):
         tmin = 1325.3 + 27.4 * (secs[0] - 1)
         tmax = 1325.3 + 27.4 * secs[-1]
         inj = draw_planet(rng, star, tmin, tmax)
+        if kind == "neb":
+            hosts = [x for x in neighbours if 25 <= x["sep"] <= 150 and x["g"] is not None and np.isfinite(x["g"])
+                     and inj["depth"] * 10 ** (-0.4 * (gaia["g"] - x["g"])) < 0.6]
+            if not hosts:
+                continue
+            h = hosts[int(rng.integers(len(hosts)))]
+            inj["host"] = {k: (None if isinstance(h[k], float) and not np.isfinite(h[k]) else h[k])
+                           for k in ("source_id", "ra", "dec", "pmra", "pmdec", "g", "sep")}
+            inj["kind"] = "neb"
         cand = {"period": inj["period"], "t0_btjd": inj["t0_btjd"], "duration": inj["duration"], "depth": inj["depth"],
-                "snr": None, "known_status": "injected", "inject": inj}
+                "snr": None, "known_status": "injected" if kind == "planet" else "injected_neb", "inject": inj}
         out.append(_finite_json({"star": star, "cand": cand, "gaia": gaia, "neighbours": neighbours, "inject": inj}))
     return out
 
 
-def submit(coord, job_id="inject-vet-v1", n=300, seed=11, log=print):
-    pl = payloads(n, seed=seed, log=log)
+def submit(coord, job_id="inject-vet-v1", n=300, seed=11, log=print, kind="planet"):
+    pl = payloads(n, seed=seed, log=log, kind=kind)
     r = coord.submit(job_id, "tess_vet", pl, description="injection-recovery of the vetting: synthetic planets on halo stars",
                      config={"cutout_size": 15, "max_pixel_sectors": 4}, priority=3, max_attempts=4)
     log(f"{job_id}: {r['submitted']} injected planets ({r['added']} new)")
@@ -121,4 +133,36 @@ def report(coord, job_id="inject-vet-v1", log=print):
         log(f"{len(df)} injected planets: fail {(df.verdict == 'fail').mean():.0%}, warn {(df.verdict == 'warn').mean():.0%}, "
             f"pass {(df.verdict == 'pass').mean():.0%}")
         log("first failed test: " + str(df["first_fail"].value_counts().to_dict()))
+    return df
+
+
+def report_neb(coord, job_id="inject-neb-v1", log=print):
+    """How well the pixel-level tests catch injected nearby eclipsing binaries, and whether
+    they name the right star."""
+    from .jobs import fetch_results
+    rows = []
+    for r in fetch_results(coord, job_id):
+        rep = r["extra"]["report"]
+        host = (rep["cand"].get("inject") or {}).get("host") or {}
+        t = {x["test"]: x for x in rep["tests"]}
+        px, db = t.get("pixels", {}), t.get("deblend", {})
+        named_px = str(px.get("best_source")) == str(host.get("source_id"))
+        cul = (db.get("culprits") or [{}])[0] if db.get("culprits") else {}
+        named_db = str(cul.get("source_id")) == str(host.get("source_id"))
+        rows.append({"tic": int(r["object_id"]), "sep": host.get("sep"), "host_g": host.get("g"), "depth": rep["cand"]["depth"],
+                     "pixels": px.get("verdict"), "deblend": db.get("verdict"), "overall": rep["verdict"],
+                     "pixels_named": named_px, "deblend_named": named_db})
+    df = pd.DataFrame(rows)
+    if df.empty:
+        log("no results yet")
+        return df
+    caught = df["overall"] == "fail"
+    log(f"{len(df)} injected NEBs: rejected overall {caught.mean():.0%}; pixels fail {(df.pixels == 'fail').mean():.0%} "
+        f"(right star {df.pixels_named.mean():.0%}); deblend fail {(df.deblend == 'fail').mean():.0%} "
+        f"(right star {df.deblend_named.mean():.0%}); either {((df.pixels == 'fail') | (df.deblend == 'fail')).mean():.0%}")
+    df["sep_bin"] = pd.cut(df["sep"], [25, 42, 63, 105, 150])
+    log(df.groupby("sep_bin", observed=False)[["overall"]].agg(lambda s: (s == "fail").mean()).to_string())
+    d = config.DATA_DIR / "jobs" / job_id
+    d.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(d / "neb_injection.parquet")
     return df

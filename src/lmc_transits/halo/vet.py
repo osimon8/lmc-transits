@@ -778,7 +778,7 @@ def pixel_test(tic, ra, dec, gaia_target, neighbours, sector_list, period, t0, d
             q = np.asarray(d["QUALITY"])
             wcs = WCS(h[2].header)
         if inject:
-            cube = _inject_cube(cube, cube_t, q, wcs, ra, dec, gaia_target, inject)
+            cube = _inject_cube(cube, cube_t, q, wcs, ra, dec, gaia_target, inject, neighbours)
         res = difference_image(cube_t, cube, q, period, t0, dur)
         if res is None:
             continue
@@ -813,7 +813,8 @@ def pixel_test(tic, ra, dec, gaia_target, neighbours, sector_list, period, t0, d
                            "xy": (xs + dx, ys + dy),
                            "cand": cand, "possible": possible, "implied_depth": implied, "free": free,
                            "target_xy": (float(xs[0] + dx), float(ys[0] + dy)), "sigma": sigma,
-                           "snr_target": float(amp[0] / aerr[0]) if aerr[0] > 0 else np.nan})
+                           "snr_target": float(amp[0] / aerr[0]) if aerr[0] > 0 else np.nan,
+                           "snr_any": float(np.nanmax(np.where(aerr > 0, amp / np.where(aerr > 0, aerr, 1), -np.inf)))})
         panels.append({"sector": int(sector), "direct": direct, "diff": diff, "err": err, "xs": xs + dx, "ys": ys + dy,
                        "g": st["g"], "free": free})
     if not per_sector:
@@ -829,7 +830,11 @@ def pixel_test(tic, ra, dec, gaia_target, neighbours, sector_list, period, t0, d
     n_sec = len(per_sector)
     best = max(gain, key=gain.get)
     dchi = gain[best]
-    snr = float(np.sqrt(np.nansum([max(s["snr_target"], 0) ** 2 for s in per_sector])))
+    # Is a dip there at all? The strongest source among *all* candidate stars, not just the
+    # target: an eclipse wholly on a neighbour leaves the target's amplitude at ~0, and this
+    # gate used to call such a difference image "too faint" (found by the NEB injections).
+    snr = float(np.sqrt(np.nansum([max(s.get("snr_any", s["snr_target"]), 0) ** 2 for s in per_sector])))
+    nums_snr_target = float(np.sqrt(np.nansum([max(s["snr_target"], 0) ** 2 for s in per_sector])))
     # Free-centroid offset from the target, weighted over sectors. Errors get a 0.1 px floor:
     # a Gaussian is not TESS's real PSF, and the cutout WCS is good to ~0.1 px at best.
     offs = []
@@ -847,7 +852,7 @@ def pixel_test(tic, ra, dec, gaia_target, neighbours, sector_list, period, t0, d
     off, off_err = off_px * PIXEL_ARCSEC, off_err_px * PIXEL_ARCSEC
     best_star = stars[best]
     best_sep = float(best_star.get("sep", 0.0) or 0.0)
-    nums = dict(n_sectors=n_sec, diff_snr=snr, best_source=str(best_star["source_id"]), best_is_target=best == 0,
+    nums = dict(n_sectors=n_sec, diff_snr=snr, target_diff_snr=nums_snr_target, best_source=str(best_star["source_id"]), best_is_target=best == 0,
                 dchi2_target_minus_best=float(dchi), centroid_offset_arcsec=off, centroid_offset_err_arcsec=off_err,
                 best_sep_arcsec=best_sep, best_g=float(st["g"][best]) if np.isfinite(st["g"][best]) else None,
                 sectors=[s["sector"] for s in per_sector])
@@ -952,23 +957,46 @@ def inject_model(t, inj):
     return transit_model(np.asarray(t, float), inj["t0_btjd"], inj["period"], inj["p"], inj["a"], inj["b"])
 
 
-def _inject_cube(cube, cube_t, q, wcs, ra, dec, gaia_target, inj):
+def _inject_cube(cube, cube_t, q, wcs, ra, dec, gaia_target, inj, neighbours=None):
     """Put an injected on-target transit into a TESScut cube: each frame loses the target's
-    own light (its PSF, scaled to the target's flux in the direct image) times the dip."""
+    own light (its PSF times its flux) times the dip. With inj["host"] (a neighbour: ra, dec,
+    pmra, pmdec), the same amount of light is taken from the *neighbour's* PSF instead: a
+    nearby eclipsing binary making the same light-curve dip (halo/injectvet.py, kind "neb").
+
+    The target's flux, the PSF width and the WCS shift come from the same joint forced-PSF
+    fit the deblending uses (halo/deblend.py), so injection and measurement agree. A
+    target-only fit (before 2026-10-18) was pulled to its bounds by neighbours in crowded
+    fields: in 2 of 5 cutouts checked the target's flux came out negative and injected
+    transits *added* light; a first joint fit still put it ~60x too low. Injection-vetting
+    runs before inject-vet-v6 carry this flaw in their pixel-level tests."""
+    from .deblend import _stars, deblend_sector
     good = (q == 0) & np.all(np.isfinite(cube), axis=(1, 2))
-    if good.sum() < 10:
+    if good.sum() < 50:
         return cube
-    direct = np.median(cube[good], axis=0)
-    year = epoch_year(np.nanmedian(cube_t))
-    pm = lambda v: float(v) if v is not None and np.isfinite(v) else 0.0   # NaN is truthy: `or 0` let it through
-    st = {k: np.array([v], float) for k, v in (("ra", ra), ("dec", dec), ("pmra", pm(gaia_target.get("pmra"))),
-                                                 ("pmdec", pm(gaia_target.get("pmdec"))))}
-    xs, ys = star_pixels(wcs, st, year)
-    ny, nx = direct.shape
-    dx, dy, sigma = fit_direct(direct, xs, ys, np.array([1.0]))
-    psf = _psf(nx, ny, xs[0] + dx, ys[0] + dy, sigma)
-    A = np.c_[psf.ravel(), np.ones(nx * ny)]
-    amp = float(np.linalg.lstsq(A, direct.ravel(), rcond=None)[0][0])
+    g_t = gaia_target.get("g") if gaia_target.get("g") is not None else 12.0
+    stars = _stars(ra, dec, gaia_target, neighbours or [])
+    res = deblend_sector(cube_t, cube, q, wcs, stars, g_t)
+    if res is None:
+        return cube
+    t, amps, chosen, x, y, sigma, merged = res
+    amp = float(np.median(amps[:, 0]))              # the target's flux in PSF units
+    if not amp > 0:
+        return cube
+    ny, nx = cube.shape[1:]
+    host = inj.get("host")
+    if host:
+        pm = lambda v: float(v) if v is not None and np.isfinite(v) else 0.0
+        sh = {k: np.array([v], float) for k, v in (("ra", host["ra"]), ("dec", host["dec"]),
+                                                     ("pmra", pm(host.get("pmra"))), ("pmdec", pm(host.get("pmdec"))))}
+        hx, hy = star_pixels(wcs, sh, epoch_year(np.nanmedian(cube_t)))
+        # same WCS shift as the target's fitted position
+        st0 = {k: np.array([v], float) for k, v in (("ra", ra), ("dec", dec), ("pmra", pm(gaia_target.get("pmra"))),
+                                                      ("pmdec", pm(gaia_target.get("pmdec"))))}
+        tx, ty = star_pixels(wcs, st0, epoch_year(np.nanmedian(cube_t)))
+        px, py = hx[0] + (x[0] - tx[0]), hy[0] + (y[0] - ty[0])
+    else:
+        px, py = x[0], y[0]
+    psf = _psf(nx, ny, px, py, sigma)
     dip = 1 - inject_model(np.nan_to_num(cube_t), inj)          # fractional loss per frame
     return cube - dip[:, None, None] * amp * psf[None, :, :]
 
@@ -1190,7 +1218,7 @@ def _deblend(tic, gaia, star, g_t, nb, order, P, t0, dur, depth, cfg, ctx, inj):
                 ct, cube, q, wcs = (np.asarray(d["TIME"], float), np.asarray(d["FLUX"], float),
                                     np.asarray(d["QUALITY"]), WCS(h[2].header))
             if inj:
-                cube = _inject_cube(cube, ct, q, wcs, ra, dec, target, inj)
+                cube = _inject_cube(cube, ct, q, wcs, ra, dec, target, inj, nb)
             cubes.append((int(sector), ct, cube, q, wcs))
         v, rows = deblend_test(tic, ra, dec, target, nb, cubes, P, t0, dur, depth)
     except Exception as e:          # a new test must never sink the whole vetting task

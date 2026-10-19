@@ -184,9 +184,9 @@ def cmd_halo_regress(args):
 def cmd_halo_injectvet(args):
     from .halo import injectvet
     if args.report:
-        injectvet.report(_coord(args), job_id=args.job)
+        (injectvet.report_neb if args.kind == "neb" else injectvet.report)(_coord(args), job_id=args.job)
     else:
-        injectvet.submit(_coord(args), job_id=args.job, n=args.n)
+        injectvet.submit(_coord(args), job_id=args.job, n=args.n, seed=args.seed, kind=args.kind)
 
 
 def cmd_halo_multi(args):
@@ -455,6 +455,8 @@ def main(argv=None):
     x = hs.add_parser("inject-vet", help="injection-recovery of the vetting: synthetic planets through every test; --report")
     x.add_argument("--n", type=int, default=300)
     x.add_argument("--job", default="inject-vet-v1", help="job id (same seed: the same synthetic planets)")
+    x.add_argument("--kind", choices=["planet", "neb"], default="planet", help="neb: nearby eclipsing binaries (pixel-test calibration)")
+    x.add_argument("--seed", type=int, default=11)
     x.add_argument("--report", action="store_true")
     x.set_defaults(fn=cmd_halo_injectvet)
     x = hs.add_parser("multi", help="multi-planet search: candidates re-searched with the first signal masked; --report")
