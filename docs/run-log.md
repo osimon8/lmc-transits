@@ -10,6 +10,27 @@ numbers remain reproducible.
 
 ---
 
+## 2026-10-19 afternoon: vetting audit (docs/audit-2026-10-19.md), search v5
+
+- Calibration: vetting rejected 32.8% of confirmed planets. Revised (all measured on our
+  data): null test vetted on both sides as in Kepler DR25 (warn only); physics by a
+  constrained refit; Gaia RV fails at gof > 10; deblend and LEO fixes. Combined: 20.4%
+  wrongly rejected, 73.4% of false positives caught (before ZTF/ATLAS/TRICERATOPS/LEO).
+- Search stage: unmasked detrending made deep transits on evolved hosts look like EBs.
+  **SEARCH_V5** sets a signal aside as an EB only if the unmasked test and a transit-masked,
+  red-noise re-test agree: halo injections lost 9.4% -> 3.1% (hosts > 2.5 R_sun 32.6% ->
+  9.4%), Prsa EBs still set aside 92.8% -> 91.8%. `halo-search-v5` submitted (replaces
+  the never-started v3); the new-sector refresh uses v5.
+- Halo shortlist (halo-search-v2-vet-v6, new rules): 4 weak candidates (SNR 9.4-10.6).
+  TIC 370751776 out: TRICERATOPS FPP 1, and physically so (host 3.46 R_sun, a/R* ~ 1.1).
+- **Bug (mine):** `repack` left jobs cancelled, so control-search-v2,
+  halo-search-v2-null-scramble, halo-single-v1 and halo-search-v3 sat idle from 18 Oct
+  19:34 ("waiting for workers"). Fixed and resumed.
+- To do for like-for-like occurrence rates: the disc control sample and the completeness
+  injections with v5 as well.
+
+---
+
 ## 2026-10-19: overnight run, hung tasks, vetting fixes, external vetters as tests
 
 - **orion idle for 6.5 h** (05:35-11:55): every slot was blocked in a MAST read with no
