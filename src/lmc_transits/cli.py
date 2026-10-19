@@ -305,7 +305,7 @@ def cmd_halo_ztf(args):
         ztf_check(args.job, statuses=args.status.split(",") if args.status else None,
                   dispositions=tuple(args.disposition.split(",")), out_name=args.out or "ztf_" + args.disposition.replace(",", "_") + ".json")
     else:
-        ztf_check(args.job)
+        ztf_check(args.job, vet_job=args.vet_job)
 
 
 def cmd_halo_ledger(args):
@@ -537,6 +537,7 @@ def main(argv=None):
     x.add_argument("--disposition", help="comma-separated dispositions (default: candidates -> ztf.json)")
     x.add_argument("--status", help="comma-separated known statuses")
     x.add_argument("--out", help="output file name under jobs/<job>/")
+    x.add_argument("--vet-job", help="deep-vetting job: also check the stars its pixel and deblend tests blamed")
     x.set_defaults(fn=cmd_halo_ztf)
     x = hs.add_parser("ledger", help="write docs/candidates.md: the refinement funnel, rejections and shortlist")
     x.add_argument("--job", default="halo-search-v1", help="search job")

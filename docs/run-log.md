@@ -10,6 +10,33 @@ numbers remain reproducible.
 
 ---
 
+## 2026-10-19: overnight run, hung tasks, vetting fixes, external vetters as tests
+
+- **orion idle for 6.5 h** (05:35-11:55): every slot was blocked in a MAST read with no
+  timeout, and the ML training inventory had 3 tasks hung since 19:35. Heartbeats kept the
+  leases alive. Fix: per-task wall-clock limit in the worker (SIGALRM; 20 min inventory,
+  1 h otherwise; `TaskTimeout` is a BaseException so per-star `except Exception` can't
+  swallow it). Released 5c4577e31f.
+- **halo-features-v1**: 471 of 3,055 tasks crashed on an empty sector. Fixed (skip empty
+  sectors, per-star isolation) and re-queued.
+- **inject-vet-v6** (first run with pixel-level injection matching the deblend fit): 48%
+  of injected planets fail overall, but 107 of 300 have SNR < 7 and couldn't be found by
+  the search. On the detectable ones (SNR >= 7, n = 185): 21% wrongly rejected, against
+  14% in v4; the rise is the pixel and deblend tests, whose cost v4 couldn't measure.
+  The report now leads with the detectable rate.
+- **inject-neb-v1**: 98% of injected nearby eclipsing binaries rejected; the pixel test
+  names the right star in 63%.
+- **calib-vet-v6**: 84% of false positives rejected (80% in v5), 33% of confirmed planets
+  wrongly rejected (27%).
+- **deblend**: culprit eclipses must be physical (0 < depth <= 1): faint neighbours with
+  near-zero fitted flux produced "801%" eclipses.
+- **ZTF neighbour selection** (`ground.capable_neighbours`): the old selection skipped
+  the eclipsing neighbours of TIC 324339522 and TIC 307245268; see vetting.md.
+- **New report tests**: `triceratops` (published thresholds) and `leo` (only the LEO
+  reasons that rejected no calibration planet fail).
+
+---
+
 ## 2026-10-18 late evening: new ideas (bad times, deblending, NEB injection, anomalies, occurrence)
 
 [ideas.md](ideas.md) has the list and status.

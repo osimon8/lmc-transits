@@ -43,6 +43,47 @@ ZTF_URL = "https://irsa.ipac.caltech.edu/cgi-bin/ZTF/nph_light_curves"
 ZTF_DEC_MIN = -31.0
 CACHE = config.DATA_DIR / "catalogs" / "ztf_lc"
 MATCH_ARCSEC = 1.5
+# Neighbour selection version: results cached under an older one are recomputed.
+# 1: the 6 brightest stars within 30" and G < G_target + 5. That skipped the culprits of two
+#    halo-search-v2 shortlist candidates (a G=19.1 EB 17" from TIC 324339522, 7th by
+#    brightness; a G=17.2 eclipser 21" from G=12.0 TIC 307245268, 5.2 mag fainter).
+# 2: capable_neighbours(): every star able to make the dip, nearest first, plus the stars the
+#    pixel and deblend tests named.
+SELECTION = 2
+
+
+def capable_neighbours(nb, sid, g, depth, named=(), max_n=10, radius=30.0):
+    """Rows of the neighbour table (near_gaia_all_r160) for target ``sid`` worth a ground
+    light curve: within ``radius`` and bright enough to make a ``depth`` dip by eclipsing
+    completely (needed depth <= 1), nearest first; plus any star in ``named`` (the pixel test's
+    best-fitting source, deblend culprits) wherever it is in the table."""
+    m = nb[(nb["sid"] == sid) & nb["g"].notna()]
+    fr = 10 ** (-0.4 * (m["g"] - g))
+    needed = depth * (1 + fr) / fr
+    near = m[(m["sep"] < radius) & (needed <= 1.0)].sort_values("sep").head(max_n)
+    named = {str(x) for x in named}
+    picked = m[m["source_id"].map(lambda x: str(int(x))).isin(named)]
+    return pd.concat([picked, near]).drop_duplicates("source_id")
+
+
+def named_sources(vet_job):
+    """{tic: {source_id, ...}}: stars the deep vetting blamed (pixel test's best-fitting
+    source when it isn't the target, deblend culprits)."""
+    from .jobs import job_results
+    out = {}
+    if not vet_job:
+        return out
+    for x in job_results(vet_job, columns=["object_id", "report"]).to_dict("records"):
+        rep = json.loads(x["report"]) if isinstance(x["report"], str) else x["report"]
+        s = set()
+        for t in rep.get("tests", []):
+            if t["test"] == "pixels" and t.get("best_source") and not t.get("best_is_target"):
+                s.add(str(t["best_source"]))
+            if t["test"] == "deblend":
+                s |= {str(c["source_id"]) for c in t.get("culprits") or []}
+        if s:
+            out[int(x["object_id"])] = s
+    return out
 
 
 def ztf_lightcurve(ra, dec, refresh=False):
@@ -177,9 +218,14 @@ def ground_test(name, label, fetch, target, neighbours, P, t0_mjd, dur, depth_te
                       "needed_depth": float(depth_tess * (1 + fr) / fr), **m})
     nums = {"n_comparison_exposures": len(common),
             "stars": [{k: (None if isinstance(v, float) and not np.isfinite(v) else v) for k, v in s.items()} for s in stars]}
-    if mt.get("n_points", 0) == 0:
-        return _verdict(name, "n/a", f"no usable {label} data for the target (saturated or not covered)", **nums)
     hits = [s for s in stars[1:] if s.get("n_points") and detected(s) and 0.3 <= s["depth"] / s["needed_depth"] <= 3]
+    if mt.get("n_points", 0) == 0:
+        if hits:        # a neighbour eclipsing at the ephemeris by the right depth convicts on its own
+            h = max(hits, key=lambda s: s["snr"])
+            return _verdict(name, "fail", f"{label} sees the dip on Gaia DR3 {h['source_id']} ({h['sep']:.1f}\" away, G={h['g']:.1f}): "
+                            f"{100 * h['depth']:.1f}% deep (SNR {h['snr']:.0f}; it would need ~{100 * h['needed_depth']:.0f}%); "
+                            "no usable data for the target itself (saturated or not covered)", **nums)
+        return _verdict(name, "n/a", f"no usable {label} data for the target (saturated or not covered)", **nums)
     on_target = detected(mt) and 0.4 <= mt["depth"] / depth_tess <= 2.5
     excluded = (mt.get("n_in", 0) >= 5 and np.isfinite(mt.get("err", np.nan))
                 and mt["depth"] + 3 * mt["err"] < 0.4 * depth_tess)
@@ -206,7 +252,7 @@ def ground_test(name, label, fetch, target, neighbours, P, t0_mjd, dur, depth_te
 
 
 def ztf_check(search_job="halo-search-v1", statuses=None, workers=6, log=print, dispositions=("candidate",), out_name="ztf.json",
-              tics=None):
+              tics=None, vet_job=None):
     """Run the ZTF test for the search job's results with these dispositions (default the
     candidates), writing jobs/<search_job>/<out_name> (ztf.json is what vet_report reads)."""
     from concurrent.futures import ThreadPoolExecutor
@@ -227,10 +273,11 @@ def ztf_check(search_job="halo-search-v1", statuses=None, workers=6, log=print, 
     nb = pd.read_parquet(config.DATA_DIR / "catalogs" / "near_gaia_all_r160.parquet")
     path = d / out_name
     done = json.loads(path.read_text()) if path.exists() else {}
+    named = named_sources(vet_job)
 
     def one(r):
         key = str(int(r["object_id"]))
-        if key in done:
+        if key in done and done[key].get("selection") == SELECTION:
             return key, done[key]
         sid = int(r["source_id"])
         t = targets.loc[sid]
@@ -239,7 +286,7 @@ def ztf_check(search_job="halo-search-v1", statuses=None, workers=6, log=print, 
         ra = t["ra"] + t["pmra"] * dt / 3.6e6 / np.cos(np.radians(t["dec"]))
         dec = t["dec"] + t["pmdec"] * dt / 3.6e6
         g = float(t["phot_g_mean_mag"])
-        near = nb[(nb["sid"] == sid) & (nb["sep"] < 30) & (nb["g"] < g + 5)].sort_values("g").head(6)
+        near = capable_neighbours(nb, sid, g, float(r["depth"]), named.get(int(r["object_id"]), ()))
         comp = nb[(nb["sid"] == sid) & (nb["sep"] > 60) & ((nb["g"] - g).abs() < 2)].sort_values("sep").head(6)
         comps = [(float(n["ra"]) + (n["pmra"] if pd.notna(n["pmra"]) else 0) * dt / 3.6e6 / np.cos(np.radians(n["dec"])),
                   float(n["dec"]) + (n["pmdec"] if pd.notna(n["pmdec"]) else 0) * dt / 3.6e6) for n in comp.to_dict("records")]
@@ -248,6 +295,7 @@ def ztf_check(search_job="halo-search-v1", statuses=None, workers=6, log=print, 
                  for n in near.to_dict("records") if pd.notna(n["g"])]
         try:
             v = ztf_test((float(ra), float(dec)), neigh, float(r["period"]), float(r["t0"]), float(r["duration"]), float(r["depth"]), g, comps)
+            v["selection"] = SELECTION
         except Exception as e:      # not cached: retried on the next run
             log(f"  TIC {key}: {type(e).__name__}: {str(e)[:100]}")
             return key, None

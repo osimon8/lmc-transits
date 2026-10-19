@@ -340,3 +340,31 @@ def test_features_skip_empty_sector():
     empty = np.array([], float)
     feats = light_curve_features([(1, empty, empty, empty, 120.0), (2, t, f, np.full(len(t), 1e-3), 120.0)])
     assert feats is not None and feats["n_sectors"] == 1
+
+
+def test_capable_neighbours_selection():
+    """Faint but capable neighbours are kept (nearest first); incapable ones are dropped;
+    named stars are kept wherever they are."""
+    import pandas as pd
+
+    from lmc_transits.halo.ground import capable_neighbours
+    nb = pd.DataFrame({"sid": [1] * 9, "source_id": list(range(100, 109)),
+                       "sep": [5, 10, 12, 14, 16, 18, 17, 25, 90],
+                       "g": [13.0, 13.5, 14.0, 14.5, 15.0, 15.5, 19.1, 24.0, 20.0]})
+    got = capable_neighbours(nb, 1, 13.3, 0.002, named={"108"}, max_n=10)
+    ids = list(got["source_id"])
+    assert 106 in ids               # G=19.1 at 17": needs ~41%, possible (was 7th by brightness)
+    assert 107 not in ids           # G=24: would need > 100%
+    assert 108 in ids               # named by the pixel test, 90" away
+    assert ids[1:] == sorted(ids[1:], key=lambda i: nb.set_index("source_id").loc[i, "sep"])
+
+
+def test_leo_verdict_mapping():
+    from lmc_transits.halo.leo import verdict
+    assert verdict(None)["verdict"] == "n/a"
+    assert verdict({"disposition": "PC", "fa_failed": [], "fp_failed": []})["verdict"] == "pass"
+    v = verdict({"disposition": "FP", "fa_failed": [], "fp_failed": ["odd_even: FP: odd-even transit differences"]})
+    assert v["verdict"] == "warn"
+    v = verdict({"disposition": "FP", "fa_failed": [], "fp_failed": ["odd_even: FP: odd-even transit differences",
+                                                                     "large: FP: radius too large"]})
+    assert v["verdict"] == "fail" and "radius too large" in v["reason"]

@@ -102,3 +102,29 @@ def check(payloads, out_path, parallel=2, log=print):
                 log(f"  {i}/{len(todo)}")
     out_path.write_text(json.dumps(done))
     return done
+
+
+# LEO-Vetter reasons that fail a candidate in vet_report; every other LEO objection warns.
+# Chosen on the calibration TOIs (calib-vet-v6, 501 with LEO results, 2026-10-19): these two
+# rejected no confirmed planet (0/253) and caught false positives our rules let through
+# (unphysical duration +1.2%, radius too large +0.4%). Failing on *any* LEO objection
+# would catch 5.2% more false positives but wrongly reject 4.0% more planets.
+FAIL_REASONS = {"unphysical_duration", "large"}
+
+
+def verdict(entry):
+    """vet_report test "leo" from one cached LEO-Vetter result."""
+    from .vet import _verdict
+    if not entry or entry.get("disposition") in (None, "n/a"):
+        return _verdict("leo", "n/a", (entry or {}).get("reason") or "not run")
+    reasons = {}
+    for x in entry.get("fa_failed", []) + entry.get("fp_failed", []):
+        if "error" not in x:
+            reasons[x.split(":", 1)[0]] = x.split(": ", 1)[-1]
+    nums = dict(leo_disposition=entry["disposition"], leo_failed=sorted(reasons))
+    hard = sorted(set(reasons) & FAIL_REASONS)
+    if hard:
+        return _verdict("leo", "fail", "LEO-Vetter: " + "; ".join(reasons[k] for k in hard), **nums)
+    if reasons:
+        return _verdict("leo", "warn", f"LEO-Vetter calls it {entry['disposition']}: " + "; ".join(reasons.values()), **nums)
+    return _verdict("leo", "pass", "LEO-Vetter: passed every flux-level test", **nums)

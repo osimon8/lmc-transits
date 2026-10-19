@@ -132,13 +132,13 @@ def lightcurve(ra, dec, star=None, fetch=True):
 
 
 def atlas_check(tics, search_job="halo-search-v1", out_name="atlas.json", dispositions=("candidate",),
-                parallel=2, max_neighbours=4, n_comparisons=2, log=print):
+                parallel=2, max_neighbours=4, n_comparisons=2, log=print, vet_job=None):
     """The ATLAS neighbour check for chosen TICs (e.g. southern shortlist and halo EBs).
     Queues every needed position (target, neighbours within 30" that could fake the signal,
     2 comparison stars) a few at a time, then judges each TIC with halo/ground.py's rules.
     Writes jobs/<search_job>/<out_name>; resumable (light curves are cached)."""
     from .gaia import all_targets
-    from .ground import ground_test
+    from .ground import SELECTION, capable_neighbours, ground_test, named_sources
     from .jobs import job_results
     d = config.DATA_DIR / "jobs" / search_job
     kn = pd.read_parquet(d / "known.parquet")
@@ -147,13 +147,14 @@ def atlas_check(tics, search_job="halo-search-v1", out_name="atlas.json", dispos
     c = kn[["object_id", "source_id"]].merge(eph, on="object_id")
     targets = all_targets(log=lambda *a: None).set_index("source_id")
     nb = pd.read_parquet(config.DATA_DIR / "catalogs" / "near_gaia_all_r160.parquet")
+    named = named_sources(vet_job)
     plans = []
     for r in c.to_dict("records"):
         sid = int(r["source_id"])
         t = targets.loc[sid]
         g = float(t["phot_g_mean_mag"])
         me = {"ra": float(t["ra"]), "dec": float(t["dec"]), "pmra": float(t["pmra"]), "pmdec": float(t["pmdec"])}
-        near = nb[(nb["sid"] == sid) & (nb["sep"] < 30) & (nb["g"] < g + 5)].sort_values("g").head(max_neighbours)
+        near = capable_neighbours(nb, sid, g, float(r["depth"]), named.get(int(r["object_id"]), ()), max_n=max_neighbours)
         comp = nb[(nb["sid"] == sid) & (nb["sep"] > 60) & ((nb["g"] - g).abs() < 1.5)].sort_values("sep").head(n_comparisons)
         neigh = [{"source_id": str(int(n["source_id"])), "ra": float(n["ra"]), "dec": float(n["dec"]),
                   "pmra": n["pmra"], "pmdec": n["pmdec"], "g": float(n["g"]), "sep": float(n["sep"])}
@@ -187,6 +188,7 @@ def atlas_check(tics, search_job="halo-search-v1", out_name="atlas.json", dispos
         fetch = (lambda ra, dec, star, me=me: lightcurve(ra, dec, star if star is not None else me, fetch=False))
         v = ground_test("atlas", "ATLAS", fetch, (me["ra"], me["dec"]), neigh, float(r["period"]), float(r["t0"]),
                         float(r["duration"]), float(r["depth"]), g, comps)
+        v["selection"] = SELECTION
         res[str(int(r["object_id"]))] = v
         log(f"  TIC {int(r['object_id'])}: {v['verdict']}: {v['reason'][:140]}")
     path.write_text(json.dumps(res, default=lambda o: None))
