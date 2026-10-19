@@ -56,8 +56,8 @@ def run(payload, timeout=900):
         return {"disposition": "n/a", "reason": "no stellar radius/mass"}
     if not _fin(teff):
         # Teff only sets the limb-darkening coefficients here, a small effect: a main-sequence
-        # estimate from the radius (R ~ M^0.8, L ~ M^4) beats losing the candidate.
-        teff = float(5772 * mass ** 0.5 / rad ** 0.5)
+        # estimate from the radius (L ~ M^4) beats losing the candidate.
+        teff = float(5772 * mass / rad ** 0.5)          # T ~ (L / R^2)^(1/4) = M / R^0.5
     logg = gaia.get("logg_gspphot") if _fin(gaia.get("logg_gspphot")) else float(np.log10(27420 * mass / rad**2))
     feh = gaia.get("mh_gspspec") if gaia.get("mh_gspspec") is not None else gaia.get("mh_gspphot")
     inp = {"tic": int(star["tic"]), "time": lc["t"].tolist(), "flux": (1 + lc["y"]).tolist(), "flux_err": lc["e"].tolist(),
