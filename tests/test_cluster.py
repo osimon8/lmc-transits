@@ -427,3 +427,29 @@ def test_memory_guard_limits_claims(monkeypatch):
     assert g.allowed(10, log=lambda *a: None) == 2 and not g.low
     monkeypatch.setattr(worker.psutil, "virtual_memory", lambda: SimpleNamespace(available=3 * 2**30))
     assert g.allowed(5, log=lambda *a: None) == 0 and g.low
+
+
+def test_task_timeout_interrupts_blocked_read(tmp_path, monkeypatch):
+    """A task blocked in a socket read (MAST with no timeout) is cut off and failed as retryable."""
+    import json
+    import socket
+
+    from lmc_transits.cluster import tasks, worker
+
+    def hang(payload, ctx):
+        a, b = socket.socketpair()
+        try:
+            a.recv(1)              # never returns on its own
+        except Exception:          # a handler's broad except must not swallow the timeout
+            pass
+        return None
+
+    monkeypatch.setitem(tasks.HANDLERS, "hang_test", hang)
+    monkeypatch.setattr(tasks, "resolve", lambda kind: hang)
+    task = {"id": "t1", "job_id": "j", "kind": "hang_test", "payload": {}}
+    t0 = time.time()
+    tid, ok = worker.run_task(task, str(tmp_path), str(tmp_path), "http://x", "tok", {"task_timeout_s": 0.5})
+    assert not ok and time.time() - t0 < 5
+    rec = json.loads((tmp_path / "t1.fail.json").read_text())
+    assert rec["retryable"] and "TaskTimeout" in rec["error"]
+    assert worker.task_timeout("tess_inventory", {}) == 1200.0

@@ -45,6 +45,27 @@ EXIT_PARKED = 3    # drained/stopped from the dashboard or `lmc node`: service m
                    # us (the systemd units set RestartPreventExitStatus=3); start the service to rejoin
 LOG_PREFIX = "[worker]"
 
+# Wall-clock limit per task. A network read with no timeout (astroquery's MAST portal) once
+# held every slot on orion for 6+ hours while the heartbeat kept the leases alive. Overridable
+# per job (config "task_timeout_s") or for all kinds with LMC_TASK_TIMEOUT_S.
+TASK_TIMEOUT_S = {"tess_inventory": 1200.0, "sleep": None}
+DEFAULT_TASK_TIMEOUT_S = float(os.environ.get("LMC_TASK_TIMEOUT_S", 3600))
+
+
+class TaskTimeout(BaseException):
+    """BaseException, so handlers' per-star `except Exception` can't swallow it."""
+
+
+def task_timeout(kind, job_config):
+    t = (job_config or {}).get("task_timeout_s")
+    if t is None:
+        t = TASK_TIMEOUT_S.get(kind, DEFAULT_TASK_TIMEOUT_S)
+    return float(t) if t else None
+
+
+def _on_alarm(signum, frame):
+    raise TaskTimeout("task exceeded its wall-clock limit")
+
 
 def log(*a):
     print(time.strftime("%H:%M:%S"), LOG_PREFIX, *a, flush=True)
@@ -201,14 +222,28 @@ def run_task(task, cache_dir, outbox, coord_url, token, job_config):
     ctx = TaskContext(task_id=tid, job_id=task["job_id"], job_config=job_config,
                       cache_dir=Path(cache_dir), gpu=bool(task.get("gpu")),
                       coordinator=Coordinator(coord_url, token))
+    limit = task_timeout(task["kind"], job_config)
+    alarm = bool(limit) and hasattr(signal, "SIGALRM")
+    if alarm:                          # raises TaskTimeout in this process, even inside a blocked recv()
+        signal.signal(signal.SIGALRM, _on_alarm)
+        signal.setitimer(signal.ITIMER_REAL, limit)
+    elif limit:                        # Windows: no SIGALRM; a hung task kills its process (the pool is replaced)
+        timer = threading.Timer(limit, os._exit, args=(70,))
+        timer.daemon = True
+        timer.start()
     try:
         res = resolve(task["kind"])(task["payload"], ctx)
-    except Exception as e:
+    except (Exception, TaskTimeout) as e:
         if isinstance(e, OSError) and e.errno == errno.ENOSPC:
             raise                     # not the task's fault: the parent hands it back
         rec = {"task_id": tid, "error": traceback.format_exc(), "retryable": not isinstance(e, PermanentError)}
         _atomic_write(Path(outbox) / f"{tid}.fail.json", json.dumps(rec).encode())
         return tid, False
+    finally:
+        if alarm:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        elif limit:
+            timer.cancel()
     runtime = time.time() - t0
     tmp = Path(outbox) / f"{tid}.zip.tmp"
     try:
