@@ -192,7 +192,7 @@ def submit(coord, log=print, vet_job=VET_JOB):
 
 
 # Tests added in steps 2-3 of the hardening plan; the report also shows verdicts without them.
-NEW_TESTS = ("products", "detrending", "physics", "timing", "single_event", "asymmetry", "model_fit")
+NEW_TESTS = ("products", "detrending", "physics", "timing", "single_event", "asymmetry", "model_fit", "deblend")
 
 FP_KINDS = [  # (label, regex over the TFOP comment), first match wins
     ("nearby EB / off-target", r"NEB|nearby|neighbo|off.?target|centroid|offset|contaminat|blend"),

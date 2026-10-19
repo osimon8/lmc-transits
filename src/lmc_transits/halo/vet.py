@@ -1171,6 +1171,33 @@ def gaia_rv_test(g, period, mstar):
     return _verdict("gaia_rv", "pass", f"RUWE {ruwe:.2f}, no RV variability detected{lim}" if ruwe else f"no RV variability detected{lim}", **nums)
 
 
+def _deblend(tic, gaia, star, g_t, nb, order, P, t0, dur, depth, cfg, ctx, inj):
+    """Deblended per-star light curves (halo/deblend.py) from the cutouts the pixel test cached."""
+    from astropy.io import fits
+    from astropy.wcs import WCS
+
+    from .deblend import deblend_test
+    ra, dec = gaia.get("ra", star.get("ra")), gaia.get("dec", star.get("dec"))
+    target = {"source_id": star.get("source_id"), "pmra": gaia.get("pmra"), "pmdec": gaia.get("pmdec"), "g": g_t}
+    cubes = []
+    try:
+        for sector in order[:cfg.max_pixel_sectors]:
+            path = ctx.cache_dir / "tesscut" / f"tic{tic}_s{sector:03d}_{cfg.cutout_size}.fits"
+            if not path.exists():
+                continue
+            with fits.open(path, memmap=False) as h:
+                d = h[1].data
+                ct, cube, q, wcs = (np.asarray(d["TIME"], float), np.asarray(d["FLUX"], float),
+                                    np.asarray(d["QUALITY"]), WCS(h[2].header))
+            if inj:
+                cube = _inject_cube(cube, ct, q, wcs, ra, dec, target, inj)
+            cubes.append((int(sector), ct, cube, q, wcs))
+        v, rows = deblend_test(tic, ra, dec, target, nb, cubes, P, t0, dur, depth)
+    except Exception as e:          # a new test must never sink the whole vetting task
+        return _verdict("deblend", "n/a", f"deblending failed: {type(e).__name__}: {str(e)[:80]}")
+    return v
+
+
 def combine(tests):
     v = [t["verdict"] for t in tests]
     if "fail" in v:
@@ -1274,6 +1301,7 @@ def tess_vet(payload, ctx):
     tests = settle_centroid(tests, pv)
     tests.append(pv)
     tests.append(settle_neighbours(nt, pv))
+    tests.append(_deblend(tic, gaia, star, g_t, nb, order, P, t0, dur, depth, cfg, ctx, inj))
     if panels:
         files[f"tic{tic}_pixels.png"] = pixel_figure(tic, panels, pv)
     verdict = combine(tests)

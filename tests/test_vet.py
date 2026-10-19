@@ -215,3 +215,38 @@ def test_model_fit_and_oddeven_timing():
         ecc = transit_model(t, t0, 2 * P, 0.15, 10.0, 0.2) + transit_model(t, t0 + P + shift / 1440, 2 * P, 0.15, 10.0, 0.2) - 2
         v = test_timing(_lcf(t, ecc + rng.normal(0, 5e-4, len(t)), 5e-4), P, t0, 0.13)
         assert v["verdict"] == want and "odd and even" in v["reason"], (shift, v)
+
+
+def _fake_cube(eclipse_on, depth=0.05, n=1500, seed=0):
+    from astropy.wcs import WCS
+    from lmc_transits.halo.vet import _psf
+    w = WCS(naxis=2)
+    w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+    w.wcs.crval = [150.0, -30.0]
+    w.wcs.crpix = [8.0, 8.0]
+    w.wcs.cdelt = [-21 / 3600, 21 / 3600]
+    rng = np.random.default_rng(seed)
+    t = 2000 + np.arange(n) * (10 / 1440)
+    P, t0, dur = 2.5, 2000.6, 0.12
+    intr = np.abs((t - t0 + 0.5 * P) % P - 0.5 * P) < dur / 2
+    # target at the centre (G=12), neighbour 3 px east (G=12.5)
+    pos = [(7.0, 7.0, 1.0), (4.0, 7.0, 10 ** (-0.4 * 0.5))]
+    cube = np.zeros((n, 15, 15))
+    for k, (x, y, f) in enumerate(pos):
+        lc = np.where(intr & (k == eclipse_on), 1 - depth, 1.0)
+        cube += 5000 * f * lc[:, None, None] * _psf(15, 15, x, y, 0.8)[None]
+    cube += 50 + rng.normal(0, 5, cube.shape)
+    stars_nb = [{"source_id": "nb", "ra": 150.0 + 3 * 21 / 3600 / np.cos(np.radians(30.0)), "dec": -30.0, "g": 12.5, "sep": 63.0}]
+    return (t, cube, np.zeros(n, int), w), stars_nb, (P, t0, dur)
+
+
+def test_deblend_names_the_eclipsing_star():
+    from lmc_transits.halo.deblend import deblend_test
+    for on, want in ((0, "pass"), (1, "fail")):
+        (t, cube, q, w), nb, (P, t0, dur) = _fake_cube(on)
+        target = {"source_id": "tgt", "g": 12.0}
+        lc_depth = 0.05 if on == 0 else 0.05 * 0.63 / 1.63         # the blended light curve's depth
+        v, rows = deblend_test(1, 150.0, -30.0, target, nb, [(1, t, cube, q, w)], P, t0, dur, lc_depth)
+        assert v["verdict"] == want, (on, v["reason"])
+        if want == "fail":
+            assert "nb" in v["reason"]
