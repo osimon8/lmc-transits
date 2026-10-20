@@ -122,23 +122,27 @@ PLANET_STATUSES = ("new", "known_host", "known_planet", "toi", "known_pc")
 POPULATIONS = {"accreted": "halo", "in_situ": "halo", "unclassified": "halo", "thick_disc": "disc", "thin_disc": "disc"}
 
 
-def _reliability(vet, search_job, log):
-    from .jobs import PERIOD_BINS, SNR_BINS, null_stats
-    try:
-        tab, *_ = null_stats(search_job, log=lambda *a: None)
-    except Exception as e:
-        log(f"  {search_job}: no null test ({e}); reliability 1")
-        return np.ones(len(vet))
-    rel = []
-    for snr, P in zip(vet["snr"], vet["period"]):
-        sb, pb = pd.cut([snr], SNR_BINS, right=False)[0], pd.cut([P], PERIOD_BINS, right=False)[0]
-        r = tab.loc[(sb, pb), "reliability"] if (sb, pb) in tab.index else np.nan
-        rel.append(float(np.clip(r, 0, 1)) if np.isfinite(r) else 1.0)
-    return np.array(rel)
+def _reliability(vet, search_job, vet_job, log):
+    """Weight of each detection: the Kepler DR25 reliability of vetted candidates at its SNR
+    (jobs.vetted_reliability: inverted-light-curve signals vetted exactly like real ones,
+    <search_job>-null-invert-vet-v1). The raw-bin null statistic used before 2026-10-19
+    compared unvetted signals and put reliability near 0 almost everywhere."""
+    from .. import config
+    from .jobs import vetted_reliability
+    null_vet = f"{search_job}-null-invert-vet-v1"
+    if not (config.DATA_DIR / "jobs" / null_vet / "results").exists():
+        log(f"  {search_job}: no vetted null ({null_vet}); reliability 1")
+        return np.ones(len(vet)), {}
+    rel = vetted_reliability(vet_job, null_vet)
+    w = []
+    for snr in vet["snr"]:
+        b = next(((lo, hi) for (lo, hi) in rel if lo <= snr < hi), None)
+        w.append(rel[b][0] if b else 1.0)
+    return np.array(w), rel
 
 
 def run(halo_job="halo-search-v2", control_job="control-search-v2", inject_job="inject-v2", injvet_job="inject-vet-v6",
-        log=print):
+        log=print, halo_vet_job="halo-search-v2-vet-v6", control_vet_job="control-search-v2-vet-v1"):
     """Halo vs disc occurrence from the jobs' outputs -> docs/occurrence.md. Says what's missing."""
     from pathlib import Path
 
@@ -162,15 +166,21 @@ def run(halo_job="halo-search-v2", control_job="control-search-v2", inject_job="
         from .injectvet import report
         from ..cli import _coord
         iv = report(_coord(type("A", (), {"coordinator": None})()), job_id=injvet_job, log=lambda *a: None)
-        vc = float((iv["verdict"] != "fail").mean()) if len(iv) else 1.0
+        # Only planets the search could find (SNR >= 7): below that the vetting is right to
+        # reject them, and their detection probability is already in the injection grid.
+        # Over all injections this was 0.52 and inflated every rate by ~1.5x.
+        det = iv[pd.to_numeric(iv["snr"], errors="coerce") >= 7]
+        vc = float((det["verdict"] != "fail").mean()) if len(det) else 1.0
     except Exception as e:
         log(f"  vetting completeness unavailable ({e}); using 1")
-    planets = []
-    for job in (halo_job, control_job):
+    planets, rels = [], {}
+    for job, vjob in ((halo_job, halo_vet_job), (control_job, control_vet_job)):
         v = pd.read_parquet(config.DATA_DIR / "jobs" / job / "vetting.parquet")
         v = v[v["verdict"].isin(["pass", "warn"]) & v["known"].isin(PLANET_STATUSES)].copy()
-        v["weight"] = _reliability(v, job, log)
+        v["weight"], rels[job] = _reliability(v, job, vjob, log)
         planets.append(v)
+    for job, rel in rels.items():
+        log(f"  {job}: vetted-null reliability " + "; ".join(f"SNR {lo:g}-{hi:g}: {r[0]:.2f}" for (lo, hi), r in rel.items()))
     planets = pd.concat(planets, ignore_index=True).merge(stars[["tic", "population", "rad"]], left_on="object_id", right_on="tic")
     planets["rp_rearth"] = np.sqrt(planets["depth"].clip(lower=0)) * planets["rad"] * 109.1
     pops = {}
