@@ -72,6 +72,12 @@ the comparison with published searches is in [literature-comparison.md](literatu
 | Gaia DR3 RV variability (rv_chisq_pvalue, rv_renormalised_gof) | Katz et al. 2023, A&A 674, A5 | `halo/vet.py` (`gaia_rv_test`; we fail only at gof > 10, see the audit) |
 | Gaia DR3 FLAME masses and radii (solar-metallicity models) | Creevey et al. 2023, A&A 674, A26 (Apsis overview, FLAME); Fouesneau et al. 2023, A&A 674, A28 (GSP-Phot) | `halo/vet.py`, `halo/leo.py` (stellar parameters) |
 | Close-binary fraction rises at low metallicity | Moe, Kratter & Badenes 2019, ApJ 875, 61 | [audit-2026-10-19.md](audit-2026-10-19.md) (TRICERATOPS priors) |
+| Planet occurrence vs period and radius (cutoff power law, Table 5) | Howard et al. 2012, ApJS 201, 15 | `halo/yields.py` |
+| Planet occurrence broken power laws (EPOS, Table 1; η = 2.4 over 2–400 d, 0.5–6 R⊕) | Mulders et al. 2018, AJ 156, 24 | `halo/yields.py` |
+| SAG13 occurrence fit (checked, not used: grid starts at 10 d) | Kopparapu et al. 2018, ApJ 856, 122 | [methodology-review.md](methodology-review.md) |
+| Giant-planet occurrence ∝ 10^(2[Fe/H]) | Fischer & Valenti 2005, ApJ 622, 1102 | `halo/yields.py` |
+| Detrending window ≥ 3× transit duration | Hippke et al. 2019, AJ 158, 143 | `halo/search.py` (`scaled_window`) |
+| Gaia DR3 orbits and binary masses | Gaia Collaboration, Arenou et al. 2023, A&A 674, A34; Holl et al. 2023, A&A 674, A10 | `halo/nss.py` |
 
 ## ML training data
 
