@@ -10,6 +10,24 @@ numbers remain reproducible.
 
 ---
 
+## 2026-10-19/20: methodology review (docs/methodology-review.md)
+
+- `lmc halo yields`: the survey's power is in giant planets (halo: 4.6 expected under
+  disc-like rates vs 0.7 metallicity-scaled), not sub-Neptunes; validated on TOIs (6.1
+  expected recoveries, 6 made).
+- Search v6 (density-scaled durations and window) recovers 23/36 missed long-transit
+  injections (v5: 10) but raises nulls 24 -> 39 on 2,000 halo stars: not adopted.
+- `lmc halo nss`: Gaia DR3 orbits; close binaries 1.5-3x commoner in the halo at matched
+  parallax. TIC 388919995: Gaia M2 sin i >= 78 M_J at 0.75 d, eclipsing in TESS.
+- Control sample: vetted inverted-light-curve null (control-search-v2-null-invert-vet-v1),
+  ZTF + LEO on its survivors. occurrence.py: vetted-null weights, vetting completeness 0.79
+  (was 0.52 over all injections, inflating rates ~1.5x).
+- **Fair comparison** (`lmc halo occurrence --fair`): confident giants, halo 1 vs 4.05
+  expected (disc-like), disc 6 vs 7.85; halo/disc ratio 0.49 (0.19-1.07).
+- small-planet injections (inject-small-v5) queued to check the Neptune efficiency.
+
+---
+
 ## 2026-10-19 afternoon: vetting audit (docs/audit-2026-10-19.md), search v5
 
 - Calibration: vetting rejected 32.8% of confirmed planets. Revised (all measured on our

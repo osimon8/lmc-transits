@@ -278,7 +278,10 @@ def cmd_halo_features(args):
 
 def cmd_halo_occurrence(args):
     from .halo import occurrence
-    occurrence.run()
+    if args.fair:
+        occurrence.fair_comparison()
+    else:
+        occurrence.run()
 
 
 def cmd_halo_nss(args):
@@ -535,6 +538,7 @@ def main(argv=None):
     x = hs.add_parser("yields", help="expected planet yields per population under published occurrence rates -> docs/yields.md")
     x.set_defaults(fn=cmd_halo_yields)
     x = hs.add_parser("occurrence", help="planet occurrence, halo vs matched disc controls -> docs/occurrence.md")
+    x.add_argument("--fair", action="store_true", help="the fair comparison: identical tests, SNR >= 15, giants (docs/methodology-review.md)")
     x.set_defaults(fn=cmd_halo_occurrence)
     x = hs.add_parser("calibrate", help="run search + vetting on TOIs with known answers (re-run after the inventory); --report")
     x.add_argument("--report", action="store_true", help="error rates of the search and of each vetting test")

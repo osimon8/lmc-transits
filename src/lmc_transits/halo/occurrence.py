@@ -218,3 +218,65 @@ def _write_doc(tab, ratios, vc, path):
         lines.append(f"| {r['comparison']} | {r['R_earth']} | {r['P_days']} | {r['ratio_lo']:.2f}-{r['ratio_median']:.2f}-"
                      f"{r['ratio_hi']:.2f} | {r['p_a_lower']:.2f} |")
     path.write_text("\n".join(lines) + "\n")
+
+
+# The fair comparison (docs/occurrence.md "Fair comparison"): identical tests on both samples
+# (tests run on one sample only are left out), confident signals only (SNR >= FAIR_SNR, where
+# the vetted-null reliability is 0.6-1.0 in both), physically possible orbits (a/R* >= 2), and
+# expected yields (halo/yields.py, Howard et al. 2012) with the same SNR cut.
+FAIR_SNR = 15.0
+ONE_SIDED_TESTS = ("atlas", "triceratops", "ephem")
+
+
+def fair_comparison(halo_job="halo-search-v2", control_job="control-search-v2", log=print):
+    import json
+
+    from scipy import stats as sst
+
+    from .. import config
+    from . import yields as Y
+    from .gaia import all_targets
+    from .jobs import job_results, search_targets
+    st = pd.concat([search_targets("halo-inventory-v2"), search_targets("control-inventory-v1")]).drop_duplicates("tic").set_index("tic")
+    obs = {}
+    for job, key in ((halo_job, "halo"), (control_job, "disc")):
+        v = pd.read_parquet(config.DATA_DIR / "jobs" / job / "vetting.parquet")
+        tests = [c for c in v.columns if c not in ("object_id", "known", "verdict", "snr", "period", "depth", "reasons")
+                 and c not in ONE_SIDED_TESTS]
+        v = v[~(v[tests] == "fail").any(axis=1) & v["known"].isin(PLANET_STATUSES)].copy()
+        r = st.loc[v["object_id"], "rad"].values
+        m = st.loc[v["object_id"], "mass"].fillna(0.9).values
+        v["rp"] = np.sqrt(v["depth"].clip(lower=0)) * r * Y.RE_PER_RSUN
+        v["aRs"] = Y.semi_major_rsun(v["period"].values, m) / r
+        obs[key] = v[(v["rp"] >= 8) & (v["snr"] >= FAIR_SNR) & (v["aRs"] >= 2)]
+    feats = job_results("halo-features-v1")
+    inj = job_results("inject-v2")
+    curves = {}
+    for name, rr in (("small", (0.3, 0.6)), ("giant", (0.6, 2.01))):
+        _, c, e = Y.efficiency_curve(inj, feats, rp_range=rr)
+        curves[name] = (c, np.where(c >= FAIR_SNR, e, 0.0))
+    stars = Y.star_table()
+    t = all_targets(log=lambda *a: None)[["source_id", "mh_gspspec", "mh_gspphot"]].drop_duplicates("source_id")
+    sid = feats[["tic", "source_id"]].drop_duplicates("tic")
+    sid["source_id"] = sid["source_id"].astype("int64")
+    stars = stars.merge(sid, on="tic", how="left").merge(t, on="source_id", how="left")
+    feh = stars["mh_gspspec"].where(stars["mh_gspspec"].notna(), stars["mh_gspphot"])
+    feh = feh.fillna(stars["population"].map({"accreted": -1.3, "unclassified": -1.3, "in_situ": -0.6,
+                                              "thick_disc": -0.5, "thin_disc": -0.1})).clip(-2.5, 0.5)
+    meta = config.DATA_DIR / "jobs" / halo_job / "known_meta.json"
+    ex = [tuple(x[:2]) for x in json.loads(meta.read_text())["systematic_ranges"]] if meta.exists() else []
+    col = "giant 8-32 R_E"
+    y1 = Y.expected_yields(stars, curves, Y.howard_density, vet_eff=0.79, exclude=ex)[col]
+    y2 = Y.expected_yields(stars, curves, Y.howard_density, vet_eff=0.79, exclude=ex, giant_scale=(10 ** (2 * feh)).values)[col]
+    halo = stars["population"].isin(["accreted", "unclassified", "in_situ"]).values
+    E = {"halo": (float(y1[halo].sum()), float(y2[halo].sum())), "disc": (float(y1[~halo].sum()), float(y2[~halo].sum()))}
+    rng = np.random.default_rng(0)
+    rh = rng.gamma(len(obs["halo"]) + 1, 1 / E["halo"][0], 400000)
+    rd = rng.gamma(len(obs["disc"]) + 1, 1 / E["disc"][0], 400000)
+    ratio_q = np.percentile(rh / rd, [16, 50, 84, 95])
+    n = len(obs["halo"])
+    lr = sst.poisson.pmf(n, E["halo"][1]) / sst.poisson.pmf(n, E["halo"][0])
+    res = {"obs": {k: v["object_id"].tolist() for k, v in obs.items()}, "expected": E, "ratio": ratio_q.tolist(),
+           "p_halo_le_obs_disclike": float(sst.poisson.cdf(n, E["halo"][0])), "likelihood_ratio_Z_vs_disclike": float(lr)}
+    log(json.dumps(res, indent=1))
+    return res

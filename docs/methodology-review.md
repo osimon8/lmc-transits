@@ -34,6 +34,29 @@ any comparison; that is in progress (control-search-v2 → vetting → occurrenc
 expected in each: the hot-Neptune desert explains part, our small-planet efficiency may be
 optimistic. The small-planet injection run (`inject-small-v5`, 1.2–6 R⊕) will tell.
 
+## 1b. The first fair halo-vs-disc comparison (`lmc halo occurrence --fair`)
+
+Same vetting on both samples (the disc controls were vetted with the halo's rules, their
+own vetted inverted-light-curve null, and ZTF + LEO-Vetter as for the halo; TRICERATOPS,
+ATLAS and ephemeris matching, run on halo candidates only, are left out for both). Only
+confident signals: SNR ≥ 15 (vetted-null reliability 0.6–1.0 in both samples) and orbits
+outside the star (a/R★ ≥ 2). Expected yields use the same SNR cut.
+
+| | observed giants (8–32 R⊕) | expected, disc-like | expected, giants × 10^(2[Fe/H]) |
+|---|---|---|---|
+| halo, 20,961 stars | **1** (TOI-6342.01) | 4.05 | 0.65 |
+| disc, 40,115 stars | **6** (1 known planet, 4 TOIs, 1 new) | 7.85 | 5.94 |
+
+- The disc matches its expectation: the chain (search, vetting, efficiency model) works.
+- Halo/disc giant-planet rate ratio **0.49** (68%: 0.19–1.07; 95% upper limit 1.7).
+  P(≤ 1 | disc-like) = 0.09; likelihood ratio metallicity-scaled vs disc-like ≈ 4.8.
+  Suggestive, not decisive: one planet.
+- Including the SNR 9–15 candidates the ratio is ~0.9, but below SNR 15 the halo
+  survivors are mostly low-reliability signals on 3.5–5 R☉ giants (one, TIC 370751776, has
+  an orbit inside a/R★ ≈ 1.1), so the confident cut is the meaningful one.
+- **Lesson:** the "halo deficit" seen earlier (4.6 → ~1 giant) came from scrutiny applied to
+  halo candidates only. Every check must run on both samples or on neither.
+
 ## 2. The search was built for the Sun
 
 About 40% of our hosts are turnoff stars and subgiants (median R ≈ 1.6–1.85 R☉). Two
