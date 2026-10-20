@@ -281,6 +281,11 @@ def cmd_halo_occurrence(args):
     occurrence.run()
 
 
+def cmd_halo_nss(args):
+    from .halo import nss
+    nss.run(refresh=args.refresh)
+
+
 def cmd_halo_yields(args):
     from .halo import yields
     yields.run()
@@ -524,6 +529,9 @@ def main(argv=None):
     x.add_argument("--submit", action="store_true")
     x.add_argument("--rank", action="store_true")
     x.set_defaults(fn=cmd_halo_features)
+    x = hs.add_parser("nss", help="Gaia DR3 orbits and companion masses for the halo and disc samples -> docs/nss.md")
+    x.add_argument("--refresh", action="store_true", help="re-query the Gaia archive")
+    x.set_defaults(fn=cmd_halo_nss)
     x = hs.add_parser("yields", help="expected planet yields per population under published occurrence rates -> docs/yields.md")
     x.set_defaults(fn=cmd_halo_yields)
     x = hs.add_parser("occurrence", help="planet occurrence, halo vs matched disc controls -> docs/occurrence.md")
