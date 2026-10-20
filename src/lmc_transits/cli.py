@@ -281,6 +281,11 @@ def cmd_halo_occurrence(args):
     occurrence.run()
 
 
+def cmd_halo_yields(args):
+    from .halo import yields
+    yields.run()
+
+
 def cmd_halo_calibrate(args):
     from .halo import calibrate
     if args.report:
@@ -519,6 +524,8 @@ def main(argv=None):
     x.add_argument("--submit", action="store_true")
     x.add_argument("--rank", action="store_true")
     x.set_defaults(fn=cmd_halo_features)
+    x = hs.add_parser("yields", help="expected planet yields per population under published occurrence rates -> docs/yields.md")
+    x.set_defaults(fn=cmd_halo_yields)
     x = hs.add_parser("occurrence", help="planet occurrence, halo vs matched disc controls -> docs/occurrence.md")
     x.set_defaults(fn=cmd_halo_occurrence)
     x = hs.add_parser("calibrate", help="run search + vetting on TOIs with known answers (re-run after the inventory); --report")

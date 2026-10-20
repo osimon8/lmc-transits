@@ -431,3 +431,16 @@ def test_repack_leaves_job_active(monkeypatch):
     c = FakeCoord()
     jobs.repack(c, "j", "inv", log=lambda *a: None)
     assert c.actions.index("resume") > c.actions.index("cancel")
+
+
+def test_yield_models_reproduce_papers():
+    import numpy as np
+
+    from lmc_transits.halo.yields import howard_density
+
+    def integral(r, p):
+        R, P = np.geomspace(*r, 120), np.geomspace(*p, 400)
+        Rg, Pg = np.meshgrid(R, P, indexing="ij")
+        return (howard_density(Rg, Pg) * np.gradient(np.log(R))[:, None] * np.gradient(np.log(P))[None, :]).sum()
+    assert abs(integral((2, 4), (0.5, 50)) - 0.130) < 0.01           # Howard et al. 2012: 0.130 +- 0.008
+    assert abs(integral((8, 32), (0.5, 10)) - 0.004) < 0.001         # hot Jupiters: 0.004 +- 0.001
