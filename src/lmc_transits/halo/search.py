@@ -274,6 +274,7 @@ def search(tic, sectors, star, cfg: TessSearchConfig):
         nrow, _, _ = search(tic, sectors, star, replace(cfg, null="invert", with_null=False))
         row["null_snr"], row["null_period"] = nrow.get("snr"), nrow.get("period")
         row["null_disposition"] = nrow.get("disposition")
+        row["null_snr_pink"] = nrow.get("snr_pink")
     return row, lc, res
 
 

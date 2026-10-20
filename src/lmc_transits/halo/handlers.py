@@ -98,7 +98,7 @@ def tess_search(payload, ctx):
                   "snr_pink", "sigma_white", "sigma_red", "flags", "disposition_red", "flags_red", "sec_scan_snr",
                   "sec_snr_red", "sec_scan_snr_red", "odd_even_sigma_red", "disposition_white", "flags_white", "disposition_masked",
                   "flags_masked", "disposition_masked_white", "disposition_masked_red", "sec_snr_masked", "depth_masked",
-                  "disposition_unmasked", "flags_unmasked"):
+                  "disposition_unmasked", "flags_unmasked", "null_snr_pink"):
             if k in row:
                 extra[k] = row[k]
         plot = None

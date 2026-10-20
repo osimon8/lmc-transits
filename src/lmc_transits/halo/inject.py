@@ -95,7 +95,7 @@ def tess_inject(payload, ctx):
                      "recovered_red": k_red is not None,
                      "found_disposition_masked_white": row.get("disposition_masked_white"),
                      "found_disposition_masked_red": row.get("disposition_masked_red"),
-                     "found_flags_masked": row.get("flags_masked")})
+                     "found_flags_masked": row.get("flags_masked"), "found_snr_pink": row.get("snr_pink")})
     df = pd.DataFrame(rows)
     df["alias"] = df["alias"].astype("float64")
     return TaskResult(table=pa.Table.from_pandas(df, preserve_index=False),

@@ -810,7 +810,7 @@ def submit_control(coord, inventory_job="control-inventory-v1", search_job="cont
 
 def submit_inject(coord, job_id="inject-v2", inventory_jobs=("halo-inventory-v2", "control-inventory-v1"),
                   stars_per_population=2000, planets_per_star=4, seed=1, log=print, search_config=None,
-                  rp_range=(0.3, 2.0), priority=0):
+                  rp_range=(0.3, 2.0), priority=0, min_rad=None):
     """Injection-recovery: ``stars_per_population`` random searched stars of each population
     (halo: accreted / unclassified / in_situ; control: thin_disc / thick_disc), each with
     ``planets_per_star`` synthetic planets (halo/inject.py), searched with the v2 config."""
@@ -823,6 +823,8 @@ def submit_inject(coord, job_id="inject-v2", inventory_jobs=("halo-inventory-v2"
             parts.append(m)
     m = pd.concat(parts, ignore_index=True).drop_duplicates("tic")
     payloads = []
+    if min_rad is not None:          # e.g. evolved hosts only
+        m = m[pd.to_numeric(m["rad"], errors="coerce") >= min_rad]
     for pop, g in m.groupby("population"):
         g = g.sample(min(stars_per_population, len(g)), random_state=int(rng.integers(1 << 31)))
         for r in g.sort_values("tic").to_dict("records"):
