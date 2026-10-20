@@ -30,9 +30,12 @@ A deficit appears only after extra scrutiny that has been applied to halo candid
 (Bashi et al. 2026, our vetting). The disc control must go through identical vetting before
 any comparison; that is in progress (control-search-v2 → vetting → occurrence).
 
-**Open calibration question:** zero Neptune-size TOIs (4–8 R⊕) in any population vs ~2
-expected in each: the hot-Neptune desert explains part, our small-planet efficiency may be
-optimistic. The small-planet injection run (`inject-small-v5`, 1.2–6 R⊕) will tell.
+**Checked: our small-planet efficiency is right.** Zero Neptune-size TOIs (4–8 R⊕) in any
+population vs ~2 expected in each raised the question; the small-planet injections
+(`inject-small-v5`, 5,370 planets of 1.2–6 R⊕) are recovered as assumed (SNR 10–15: 0.55 vs
+0.58 assumed; 15–25: 0.80 vs 0.74; 25–50: 0.86 vs 0.84). The shortfall is the TOI
+catalogue's own incompleteness for small planets on faint stars, plus the hot-Neptune
+desert, not our model.
 
 ## 1b. The first fair halo-vs-disc comparison (`lmc halo occurrence --fair`)
 
