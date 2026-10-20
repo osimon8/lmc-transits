@@ -47,8 +47,14 @@ solar-centred choices cost us their planets:
 inject-v2, SNR 50–100: recovered 93% for transits < 2 h, 51% at 6–8 h, 24% above 12 h.
 **Search v6** (`density_scaled`) scales both to the star (R/M^(1/3); window ≥ 3 central
 durations). On 36 long-transit injections the v2 search had missed: v5 recovers 10, v6 23.
-Its false-alarm cost is being measured (`halo-sample-v6` vs `halo-search-v5` on the same
-2,000 stars; `calib-search-v6`).
+**Not adopted: the false-alarm cost is too high where it helps.** On 2,000 random halo stars
+(`halo-sample-v6` vs `halo-search-v5`, same stars), inverted-light-curve candidates rose
+24 → 39 while candidates outside the pile-up periods rose only 15 → 17; on the most evolved
+stars (duration scale > 2.5) nulls went 7 → 17 for 3 extra candidates. Long boxes fit the
+hour-scale granulation noise of subgiants and giants. On the calibration TOIs (mostly
+dwarfs) v6 was neutral to slightly better (planets found as candidates 86.6% → 88.3%, false
+alarms unchanged). v5 remains the production search. Next experiment: density scaling with
+a pink-noise SNR threshold on evolved stars, judged by injections *and* nulls together.
 
 ## 3. Gaia orbits (`lmc halo nss`, [nss.md](nss.md))
 
