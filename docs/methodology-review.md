@@ -97,7 +97,12 @@ P = 0.75 d that our search finds eclipsing.
 - **Population-level inference from sub-threshold signals.** Useful where many signals sit
   near threshold; for giants (where the power is) signals are far above it. Revisit for
   Neptunes once their efficiency is measured.
-- **Joint TESS + ZTF + ATLAS search** to reach P ~ 100 d: worth it for giants; needs the
-  cluster after the current runs.
+- **Joint TESS + ZTF search: measured, not worth it.** ZTF scatters ~1.1–1.3% per point on
+  our 12–16th-magnitude stars (8,410 cached light curves), so a Jupiter at P = 20–100 d
+  reaches SNR 2–3 in ZTF; the full search would move 1–2 TB (IRSA's DR24 HATS light curves,
+  `s3://ipac-irsa-ztf/ztf/enhanced/dr24/lc/hats`). The targeted version (fix the epoch from
+  a TESS single transit, scan periods in ZTF, exclude periods TESS covered;
+  `halo/singles.py`) gave **no evidence**: fake epochs are "supported" as often as real ones
+  (12% vs 18% at SNR ≥ 6; 2.0% vs 1.5% at ≥ 15).
 - **Cotrending basis vectors from our own ~60,000 light curves per sector-camera**, to
   remove camera-wide systematics instead of masking them: a bigger project.
