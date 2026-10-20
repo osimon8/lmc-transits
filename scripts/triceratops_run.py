@@ -3,7 +3,8 @@ environment (~/.local/share/lmc-transits/tri-venv: TRICERATOPS pins numpy<2 / sc
 called by lmc_transits.halo.validate with a JSON file:
 
     {"tic": int, "sectors": [int], "period": d, "depth": fraction, "time": [...], "flux": [...],
-     "flux_err": float, "aperture_pixels": optional [[col,row],...] per sector}
+     "flux_err": float, "aperture_pixels": optional [[col,row],...] per sector,
+     "contrast_curve": optional [[sep_arcsec, delta_mag], ...], "contrast_filter": "TESS"|"Vis"|"J"|"H"|"K"}
 
 Prints a JSON result: {"FPP", "NFPP", "probs": {scenario: probability}} or {"error": ...}.
 The light curve is phase-folded, in days from mid-transit.
@@ -34,7 +35,16 @@ def main(path):
     target.calc_depths(tdepth=float(inp["depth"]), all_ap_pixels=aps)
     t = np.array(inp["time"])
     f = np.array(inp["flux"])
-    target.calc_probs(time=t, flux_0=f, flux_err_0=float(inp["flux_err"]), P_orb=float(inp["period"]), parallel=False)
+    cc_file = None
+    if inp.get("contrast_curve"):              # [[sep_arcsec, delta_mag], ...] from high-resolution imaging
+        import tempfile
+        fh = tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False)
+        for sep, dm in inp["contrast_curve"]:
+            fh.write(f"{sep},{dm}\n")
+        fh.close()
+        cc_file = fh.name
+    target.calc_probs(time=t, flux_0=f, flux_err_0=float(inp["flux_err"]), P_orb=float(inp["period"]), parallel=False,
+                      contrast_curve_file=cc_file, filt=inp.get("contrast_filter", "TESS"))
     probs = target.probs
     out = {"FPP": float(target.FPP), "NFPP": float(target.NFPP),
            "probs": {str(s): float(p) for s, p in zip(probs["scenario"], probs["prob"])}}

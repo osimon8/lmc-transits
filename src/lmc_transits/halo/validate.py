@@ -45,7 +45,7 @@ def classify(fpp, nfpp):
 MAX_TRI_SECTORS = 4
 
 
-def run(payload, timeout=3600, log=print):
+def run(payload, timeout=3600, log=print, contrast_curve=None, contrast_filter="TESS"):
     """TRICERATOPS for one vetting payload (star + cand). Returns a verdict dict."""
     from . import tess
     from .vet import VetTaskConfig, _verdict, prepare
@@ -84,6 +84,8 @@ def run(payload, timeout=3600, log=print):
     inp = {"tic": int(star["tic"]), "sectors": secs,
            "period": P, "depth": float(cand["depth"]), "time": xb, "flux": (1 + np.array(yb)).tolist(),
            "flux_err": float(np.median(eb))}
+    if contrast_curve:
+        inp["contrast_curve"], inp["contrast_filter"] = [list(map(float, x)) for x in contrast_curve], contrast_filter
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
         json.dump(inp, fh)
         path = fh.name

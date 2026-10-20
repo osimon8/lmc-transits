@@ -79,8 +79,15 @@ durations). On 36 long-transit injections the v2 search had missed: v5 recovers 
 stars (duration scale > 2.5) nulls went 7 → 17 for 3 extra candidates. Long boxes fit the
 hour-scale granulation noise of subgiants and giants. On the calibration TOIs (mostly
 dwarfs) v6 was neutral to slightly better (planets found as candidates 86.6% → 88.3%, false
-alarms unchanged). v5 remains the production search. Next experiment: density scaling with
-a pink-noise SNR threshold on evolved stars, judged by injections *and* nulls together.
+alarms unchanged). v5 remains the production search.
+
+**Closed (2026-10-20).** On 4,344 identical injections on evolved hosts (R ≥ 1.6 R☉;
+`inject-evolved-v5/v6`), v6 recovers 31.0% vs v5's 30.6%: it rescues 143 planets and loses
+126 (long transits gain: 8–12 h 14.7% → 18.0%, > 12 h 3.9% → 7.3%; short ones lose: < 4 h
+47.1% → 44.8%). The 23-vs-10 above came from a biased sample (planets v2 had already
+missed). No pink-noise SNR rule (thresholds 7–12, applied above duration scale 1.6–2.5)
+makes v6 better than v5 at equal nulls; each trades recovery for nulls the same way in both.
+On evolved hosts the limit is the stars' granulation noise, not the search grid.
 
 ## 3. Gaia orbits (`lmc halo nss`, [nss.md](nss.md))
 
