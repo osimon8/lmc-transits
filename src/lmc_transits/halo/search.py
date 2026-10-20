@@ -63,6 +63,12 @@ class TessSearchConfig:
     # Chosen 2026-10-19 (docs/audit-2026-10-19.md): halo injections lost at this stage
     # 9.4% -> 3.1% (hosts > 2.5 R_sun: 32.6% -> 9.4%); 753 Prsa EBs kept as EB 92.8% -> 91.8%.
     remask_eb: bool = False
+    # v6: the BLS trial durations and the detrending window follow the star's density instead
+    # of the Sun's. Transit duration scales as rho^(-1/3), so a 3 R_sun subgiant's transits are
+    # ~3x a solar-density star's: beyond the largest box (2.53 T_ref) and longer than a third of
+    # the 0.75-d window. inject-v2, SNR 50-100: recovered 93% for transits < 2 h, 51% at 6-8 h,
+    # 24% above 12 h. Solar-type stars are unchanged (scale ~1, window stays 0.75 d).
+    density_scaled: bool = False
     # v4: drop the star's camera-wide bad times (payload star["bad_times"], halo/badtimes.py).
     bad_times: bool = False
     # Multi-signal search: the payload's star["mask"] lists known signals ({period, t0 (MJD),
@@ -162,7 +168,26 @@ def build_frame(tic, sectors, cfg: TessSearchConfig, ephem=None):
     return pd.concat(parts, ignore_index=True).sort_values("mjd").reset_index(drop=True)
 
 
-def pipeline_config(cfg: TessSearchConfig, df):
+DEFAULT_DURATION_FACTORS = (0.5, 0.75, 1.125, 1.69, 2.53)
+
+
+def duration_scale(star):
+    """Transit-duration scale of this star relative to a solar-density one: R / M^(1/3)
+    (T ~ rho^(-1/3)), clipped to 0.3-4. Missing mass: 0.9 M_sun (halo turnoff stars)."""
+    r, m = star.get("rad"), star.get("mass")
+    r = float(r) if r is not None and np.isfinite(r) and r > 0 else 1.0
+    m = float(m) if m is not None and np.isfinite(m) and m > 0 else 0.9
+    return float(np.clip(r / m ** (1 / 3), 0.3, 4.0))
+
+
+def scaled_window(cfg, scale):
+    """Detrending window: at least 3x the central transit duration at pmax for this star
+    (Hippke et al. 2019), never shorter than cfg.window_days, at most 2.5 d."""
+    from ..detect.grids import reference_duration
+    return float(np.clip(3 * reference_duration(cfg.pmax) * scale, cfg.window_days, 2.5))
+
+
+def pipeline_config(cfg: TessSearchConfig, df, scale=1.0):
     days_with_data = df["mjd"].round(0).nunique()
     pmax = float(min(cfg.pmax, max(1.0, days_with_data / 3.0)))
     vet = VetConfig(**{"snr_min": cfg.snr_min, "odd_even_frac_min": 0.1, "secondary_frac_min": 0.1,
@@ -170,7 +195,7 @@ def pipeline_config(cfg: TessSearchConfig, df):
     return PipelineConfig(
         prep=PrepConfig(season_offsets=False, min_points_per_band=20),
         search=SearchConfig(pmin=cfg.pmin, pmax=pmax, band_factors={}, backend=cfg.backend,
-                            min_baseline=None),
+                            min_baseline=None, duration_factors=tuple(f * scale for f in DEFAULT_DURATION_FACTORS)),
         vet=vet, min_points=200, max_gap_frac=cfg.max_gap_frac, alias_refit=cfg.alias_refit,
         pink_snr_min=cfg.pink_snr_min, red_noise_eb=cfg.red_noise_eb)
 
@@ -225,10 +250,14 @@ def scramble_orbits(sectors, seed=0, min_gap=0.5):
 
 def search(tic, sectors, star, cfg: TessSearchConfig):
     """Search one star. Returns (row dict, PreparedLC or None, BLSResult or None)."""
+    scale = duration_scale(star) if cfg.density_scaled else 1.0
+    if cfg.density_scaled:
+        from dataclasses import replace
+        cfg = replace(cfg, window_days=scaled_window(cfg, scale))
     df = build_frame(tic, null_transform(sectors, cfg.null, seed=int(tic)), cfg)
     if df is None:
         return {"object_id": int(tic), "disposition": "noise", "flags": "no_usable_data"}, None, None
-    pcfg = pipeline_config(cfg, df)
+    pcfg = pipeline_config(cfg, df, scale)
     rstar, mstar = star.get("rad"), star.get("mass")
     rstar = float(rstar) if rstar is not None and np.isfinite(rstar) else None
     mstar = float(mstar) if mstar is not None and np.isfinite(mstar) else None

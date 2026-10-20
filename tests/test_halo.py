@@ -444,3 +444,13 @@ def test_yield_models_reproduce_papers():
         return (howard_density(Rg, Pg) * np.gradient(np.log(R))[:, None] * np.gradient(np.log(P))[None, :]).sum()
     assert abs(integral((2, 4), (0.5, 50)) - 0.130) < 0.01           # Howard et al. 2012: 0.130 +- 0.008
     assert abs(integral((8, 32), (0.5, 10)) - 0.004) < 0.001         # hot Jupiters: 0.004 +- 0.001
+
+
+def test_density_scaled_search_settings():
+    from lmc_transits.halo.search import TessSearchConfig, duration_scale, scaled_window
+    assert abs(duration_scale({"rad": 1.0, "mass": 1.0}) - 1.0) < 1e-9
+    assert duration_scale({"rad": 3.0, "mass": 1.0}) == 3.0
+    assert duration_scale({}) > 1.0                                   # missing: R=1, M=0.9
+    cfg = TessSearchConfig()
+    assert scaled_window(cfg, 1.0) == cfg.window_days                 # solar-type: unchanged
+    assert scaled_window(cfg, 3.0) > 1.5                              # subgiant: >= 3x its transits

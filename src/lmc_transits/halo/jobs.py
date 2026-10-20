@@ -792,6 +792,8 @@ SEARCH_V4 = {**SEARCH_V3, "bad_times": True}
 # v5: v4 plus the search-stage EB decision confirmed on a transit-masked, red-noise re-detrend
 # (TessSearchConfig.remask_eb; docs/audit-2026-10-19.md).
 SEARCH_V5 = {**SEARCH_V4, "remask_eb": True}
+# v6: v5 plus trial durations and detrending window scaled to the star's density (TessSearchConfig.density_scaled).
+SEARCH_V6 = {**SEARCH_V5, "density_scaled": True}
 
 
 def submit_control(coord, inventory_job="control-inventory-v1", search_job="control-search-v2", log=print):
