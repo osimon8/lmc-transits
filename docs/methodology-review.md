@@ -60,6 +60,26 @@ outside the star (a/R★ ≥ 2). Expected yields use the same SNR cut.
 - **Lesson:** the "halo deficit" seen earlier (4.6 → ~1 giant) came from scrutiny applied to
   halo candidates only. Every check must run on both samples or on neither.
 
+**Strongest checks on the 7 confident giants, both samples (2026-10-20).** TRICERATOPS and
+ATLAS forced photometry on all 7. TFOP practice: ground photometry showing the dip on the
+target clears TRICERATOPS's nearby-star scenarios (NFPP).
+
+| giant | sample | TRICERATOPS | ATLAS | assessment |
+|---|---|---|---|---|
+| TOI-6342.01 (TIC 184739529) | halo | FPP 0.72 ± 0.14 (5 runs); **0.52 ± 0.14 with the SAI speckle contrast curve** | on target (3.9% vs TESS 3.2%) | ambiguous: planet vs grazing EB on the target |
+| TIC 441763252 | disc | validated (FPP ≈ 0) | on target | planet |
+| TIC 285354178 | disc | likely planet (0.05) | on target | planet |
+| TIC 63190194 | disc | FPP 0.29, NFPP 0.24 | on target | planet-favoured |
+| TIC 202282233 | disc | FPP 0.21, NFPP 0.20 | on target | planet-favoured |
+| TIC 7681574 | disc | FPP 0.30, NFPP 0.18 | 10.6% vs TESS 0.55% | likely EB |
+| TIC 250718844 | disc | FPP 0.88, NFPP 0.51 | inconclusive | false positive |
+
+Disc keeps 4. Halo/disc giant ratio: **0.70 (68%: 0.27–1.61)** if TOI-6342.01 is a planet,
+**0.29 (0.07–0.86)** if not. The survey's halo result rests on this one object. ExoFOP (TFOP
+"APC"): transits on target from several ground stations, speckle clean to Δ5 mag at 1″, two
+TRES spectra (2025 Dec) without a posted RV; predicted K ≈ 36 m/s for a planet vs km/s for an
+EB: RVs would settle it.
+
 ## 2. The search was built for the Sun
 
 About 40% of our hosts are turnoff stars and subgiants (median R ≈ 1.6–1.85 R☉). Two
