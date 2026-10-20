@@ -807,7 +807,8 @@ def submit_control(coord, inventory_job="control-inventory-v1", search_job="cont
 
 
 def submit_inject(coord, job_id="inject-v2", inventory_jobs=("halo-inventory-v2", "control-inventory-v1"),
-                  stars_per_population=2000, planets_per_star=4, seed=1, log=print):
+                  stars_per_population=2000, planets_per_star=4, seed=1, log=print, search_config=None,
+                  rp_range=(0.3, 2.0), priority=0):
     """Injection-recovery: ``stars_per_population`` random searched stars of each population
     (halo: accreted / unclassified / in_situ; control: thin_disc / thick_disc), each with
     ``planets_per_star`` synthetic planets (halo/inject.py), searched with the v2 config."""
@@ -830,11 +831,11 @@ def submit_inject(coord, job_id="inject-v2", inventory_jobs=("halo-inventory-v2"
                     star[k] = v.item() if isinstance(v, np.generic) else v
             days = len({int(s["sector"]) for s in star["sectors"]}) * 27.0
             pmax = float(min(20.0, max(1.0, days / 3.0)))
-            payloads.append({"star": star, "planets": draw(rng, planets_per_star, 0.5, pmax)})
+            payloads.append({"star": star, "planets": draw(rng, planets_per_star, 0.5, pmax, rp_min=rp_range[0], rp_max=rp_range[1])})
         log(f"  {pop}: {min(stars_per_population, len(g))} stars")
-    cfg = {k: v for k, v in SEARCH_V2.items() if k != "with_null"}
+    cfg = {k: v for k, v in (search_config or SEARCH_V2).items() if k != "with_null"}
     res = coord.submit(job_id, "tess_inject", payloads, description="injection-recovery (completeness) on real light curves",
-                       config=cfg, priority=0, prefers_gpu=True, max_attempts=4)
+                       config=cfg, priority=priority, prefers_gpu=True, max_attempts=4)
     log(f"{job_id}: {res['submitted']} stars ({res['added']} new), {planets_per_star} planets each")
     return res
 
