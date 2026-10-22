@@ -78,6 +78,9 @@ the comparison with published searches is in [literature-comparison.md](literatu
 | Giant-planet occurrence ∝ 10^(2[Fe/H]) | Fischer & Valenti 2005, ApJ 622, 1102 | `halo/yields.py` |
 | Detrending window ≥ 3× transit duration | Hippke et al. 2019, AJ 158, 143 | `halo/search.py` (`scaled_window`) |
 | Gaia DR3 orbits and binary masses | Gaia Collaboration, Arenou et al. 2023, A&A 674, A34; Holl et al. 2023, A&A 674, A10 | `halo/nss.py` |
+| Gaia per-crossing astrometric precision vs G (Table 2); detection at α > 2σ_fov | Perryman et al. 2014, ApJ 797, 14 | `halo/dr4.py` |
+| Giant-planet mass–period distribution (dN ∝ M^−0.31 P^0.26; 10.5% for 0.3–10 M_J, 2–2000 d) | Cumming et al. 2008, PASP 120, 531 | `halo/dr4.py` |
+| Gaia DR4 date (2 December 2026) | ESA Gaia news, www.cosmos.esa.int/web/gaia/news | [prereg/dr4-preregistration.md](prereg/dr4-preregistration.md) |
 
 ## ML training data
 

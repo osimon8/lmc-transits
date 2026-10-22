@@ -284,6 +284,11 @@ def cmd_halo_occurrence(args):
         occurrence.run()
 
 
+def cmd_halo_dr4(args):
+    from .halo import dr4
+    dr4.run()
+
+
 def cmd_halo_nss(args):
     from .halo import nss
     nss.run(refresh=args.refresh)
@@ -532,6 +537,8 @@ def main(argv=None):
     x.add_argument("--submit", action="store_true")
     x.add_argument("--rank", action="store_true")
     x.set_defaults(fn=cmd_halo_features)
+    x = hs.add_parser("dr4", help="expected Gaia DR4 astrometric giant planets per sample -> docs/dr4.md")
+    x.set_defaults(fn=cmd_halo_dr4)
     x = hs.add_parser("nss", help="Gaia DR3 orbits and companion masses for the halo and disc samples -> docs/nss.md")
     x.add_argument("--refresh", action="store_true", help="re-query the Gaia archive")
     x.set_defaults(fn=cmd_halo_nss)

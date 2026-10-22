@@ -65,6 +65,9 @@ def build_expanded(refresh=False, log=print):
     from .gaia import build_targets
     df = query_slices(log=log)
     df["source_id"] = df["source_id"].astype("int64")
+    for c in df.columns:          # empty slices have no dtypes, so the concatenation comes back as object
+        if c != "source_id":
+            df[c] = pd.to_numeric(df[c], errors="coerce")
     df["abs_g"] = df["phot_g_mean_mag"] + 5 * np.log10(df["parallax"] / 100.0)
     df["v_tan"] = 4.74047 * np.hypot(df["pmra"], df["pmdec"]) / df["parallax"]
     df = df[df["abs_g"] > 2.0]
