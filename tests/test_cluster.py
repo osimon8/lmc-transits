@@ -453,3 +453,13 @@ def test_task_timeout_interrupts_blocked_read(tmp_path, monkeypatch):
     rec = json.loads((tmp_path / "t1.fail.json").read_text())
     assert rec["retryable"] and "TaskTimeout" in rec["error"]
     assert worker.task_timeout("tess_inventory", {}) == 1200.0
+
+
+def test_new_job_visible_immediately(client):
+    """The job-summary cache (SUMMARY_TTL_S) must not hide a job just submitted."""
+    h = {"Authorization": f"Bearer {TOKEN}"}
+    assert client.get("/api/overview").status_code == 200            # fills the cache
+    client.post("/api/jobs", headers=h, json={"job_id": "fresh", "kind": "sleep", "payloads": [{"i": 1}]})
+    assert client.get("/api/jobs/fresh").status_code == 200
+    client.post("/api/jobs/fresh/action", headers=h, json={"action": "priority", "priority": 7})
+    assert client.get("/api/jobs/fresh").json()["priority"] == 7

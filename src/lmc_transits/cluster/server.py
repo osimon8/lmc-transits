@@ -151,6 +151,13 @@ def _job_summaries():
         return copy.deepcopy(_summ["v"])
 
 
+def _invalidate_summaries():
+    """Drop the cached summaries: after a submit or a job action the next read must see it
+    (a new job was invisible, and its job page a 404, for up to SUMMARY_TTL_S)."""
+    with _summ_lock:
+        _summ["v"] = None
+
+
 def require_token(authorization: str | None = Header(None)):
     if not authorization or not authorization.startswith("Bearer ") or \
             not secrets.compare_digest(authorization[7:].strip(), S.token):
@@ -329,10 +336,12 @@ def _routes(app):
             raise HTTPException(409, "job exists with a different config; use a new job id")
         added = S.store.submit(b.job_id, b.kind, b.payloads, b.description, b.config, b.priority,
                                b.requires_gpu, b.prefers_gpu, b.max_attempts)
+        _invalidate_summaries()
         return {"job_id": b.job_id, "submitted": len(b.payloads), "added": added}
 
     @app.post("/api/jobs/{job_id}/action", dependencies=auth)
     def job_action(job_id: str, b: Action):
+        _invalidate_summaries()
         if b.action == "pause":
             S.store.set_job_status(job_id, "paused")
         elif b.action == "resume":
