@@ -89,3 +89,19 @@ metallicity scaling, ~0.9.
 2. **DR3 -> DR4 identifiers** (not specified above). The frozen samples are DR3 source ids;
    they are mapped to DR4 with `gaiadr4.dr3_neighbourhood`, keeping probable matches and
    the closest one when several match (`halo/dr4.map_to_dr4`).
+3. **One orbit per star** (not specified above). Where DR4 has several orbital solutions for
+   a star, the main `Orbital` solution is used over `AstroSpectroSB1`, `OrbitalAlternative`
+   and `OrbitalPoorlyConstrained`, then the most significant.
+4. **Mass ranges** (not specified above). Where DR4 gives a companion mass only as a 16–84%
+   range (m2 empty), the star counts only if the whole range lies within 0.3–13 M_J.
+5. **Implementation errors, fixed before any result was used** (2026-12-10). The first run
+   queried a DR3 column name and failed; the second joined orbits to masses on
+   `solution_id`, which in DR4 identifies the processing run, so no orbit received a mass
+   and every count came out 0 (disc expected ~16: the calibration check flagged it).
+   Deviations 3 and 4 were written when inspecting the 9 Gaia exoplanet candidates in the
+   samples, before the corrected counts were computed. A third run still used wrong stars:
+   a left merge turned the DR4 id column into float64, rounding 19-digit ids to neighbouring
+   sources (a "6 M_J companion of a halo star" belonged to a star at 87 pc, parallax 11.5 mas,
+   not our 1.9-kpc star, parallax 0.53 mas). Ids are now kept as exact integers, with an
+   assertion that none changes in the merge.
+

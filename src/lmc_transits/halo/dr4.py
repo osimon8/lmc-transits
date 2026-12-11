@@ -163,7 +163,13 @@ def dr4_companions(dr4_ids, log=print):
         ms = _gaia_by_ids(q_mass, dr4_ids, log, chunk=500)
         if len(o):
             o["table"] = orb
-            parts.append(o.merge(ms, on=["source_id", "solution_id"], how="left") if len(ms) else o)
+            # DR4's solution_id identifies the processing run, not the solution (one value for
+            # every mass row, another for every orbit row): join on source_id. One mass per
+            # source; a source with several orbits keeps them all here, see detections().
+            if len(ms):
+                ms = ms.drop(columns=["solution_id"]).drop_duplicates("source_id")
+                o = o.merge(ms, on="source_id", how="left")
+            parts.append(o)
     orbits = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
     cands = _gaia_by_ids("SELECT source_id, gaia_candidate_id, gaia_confirmed_id, solution_type, origin, known_system "
                          "FROM gaiadr4.gaia_exoplanet_candidates WHERE source_id IN ({ids})", dr4_ids, log, chunk=500)
@@ -176,10 +182,19 @@ def detections(orbits, cands):
     if orbits.empty:
         return orbits
     o = orbits.copy()
-    for c in ("m2", "m2_upper", "period"):
+    for c in ("m2", "m2_lower", "m2_upper", "period"):
         o[c] = pd.to_numeric(o[c], errors="coerce")
-    o["m2_mj"], o["m2_upper_mj"] = o["m2"] * 1047.6, o["m2_upper"] * 1047.6
-    ok = (o["m2_mj"] >= MJ_MIN) & (o["m2_upper_mj"] < MJ_MAX) & (o["period"] >= P_MIN) & (o["period"] <= P_MAX)
+    # One orbit per source: the main "Orbital"-type solution over alternative / poorly
+    # constrained ones, then the most significant (Deviation 3 in the plan).
+    rank = {"Orbital": 0, "AstroSpectroSB1": 1, "OrbitalAlternative": 2, "OrbitalPoorlyConstrained": 3}
+    o["_rank"] = o["solution_type"].map(rank).fillna(9)
+    o = o.sort_values(["_rank", "significance"], ascending=[True, False]).drop_duplicates("source_id").drop(columns="_rank")
+    o["m2_mj"], o["m2_lower_mj"], o["m2_upper_mj"] = o["m2"] * 1047.6, o["m2_lower"] * 1047.6, o["m2_upper"] * 1047.6
+    # Mass in range: m2 >= 0.3 M_J with upper bound < 13 M_J; where DR4 gives only a range
+    # (m2 empty), the whole 16-84% range must lie inside (Deviation 4).
+    mass_ok = np.where(o["m2_mj"].notna(), (o["m2_mj"] >= MJ_MIN) & (o["m2_upper_mj"] < MJ_MAX),
+                       (o["m2_lower_mj"] >= MJ_MIN) & (o["m2_upper_mj"] < MJ_MAX))
+    ok = mass_ok & (o["period"] >= P_MIN) & (o["period"] <= P_MAX)
     o["detection"] = ok
     o["gaia_candidate"] = o["source_id"].isin(set(cands["source_id"])) if len(cands) else False
     return o
@@ -199,9 +214,16 @@ def analyse(log=print):
         m = map_to_dr4(t["source_id"].values, log=log)
         cache.parent.mkdir(parents=True, exist_ok=True)
         m.to_parquet(cache)
-    t = t.merge(m, left_on="source_id", right_on="dr3_source_id", how="left")
+    # Nullable integers: a left merge leaves unmapped stars empty, and with plain int64 pandas
+    # turns the column into float64, rounding 19-digit ids to a neighbouring star's (a first
+    # run fetched orbits of wrong stars this way; see the plan's Deviations).
+    m = m.astype({"dr3_source_id": "Int64", "dr4_source_id": "Int64"})
+    t = t.astype({"source_id": "Int64"}).merge(m, left_on="source_id", right_on="dr3_source_id", how="left")
+    assert str(t["dr4_source_id"].dtype) == "Int64"
+    chk = t.dropna(subset=["dr4_source_id"]).merge(m, on=["dr3_source_id", "dr4_source_id"], how="left", indicator=True)
+    assert (chk["_merge"] == "both").all(), "DR4 ids changed in the merge"
     log(f"mapped to DR4: {t['dr4_source_id'].notna().sum():,} of {len(t):,}")
-    ids = t["dr4_source_id"].dropna().astype("int64").values
+    ids = [int(x) for x in t["dr4_source_id"].dropna()]
     orbits, cands = dr4_companions(ids, log=log)
     out_dir = config.DATA_DIR / "halo" / "dr4"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -209,8 +231,9 @@ def analyse(log=print):
     cands.to_parquet(out_dir / "exoplanet_candidates.parquet")
     d = detections(orbits, cands)
     det = d[d["detection"]].drop_duplicates("source_id") if len(d) else d
-    det = det.merge(t[["dr4_source_id", "population", "source_id"]].rename(columns={"source_id": "dr3_source_id"}),
-                    left_on="source_id", right_on="dr4_source_id", how="left")
+    det = det.astype({"source_id": "Int64"}).merge(
+        t[["dr4_source_id", "population", "source_id"]].rename(columns={"source_id": "dr3_source_id"}),
+        left_on="source_id", right_on="dr4_source_id", how="left")
     groups = {"halo": ["accreted", "unclassified", "in_situ"], "halo_expanded": ["halo_vtan"], "disc": ["thick_disc", "thin_disc"]}
     O = {k: int(det["population"].isin(v).sum()) for k, v in groups.items()}
     n_orbits = {k: int(orbits.merge(t, left_on="source_id", right_on="dr4_source_id")["population"].isin(v).sum())

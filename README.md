@@ -38,7 +38,9 @@ including the negative results.
   written before the 2 December 2026 release
   ([`docs/prereg/dr4-preregistration.md`](docs/prereg/dr4-preregistration.md); committed
   locally on 21 October 2026 under the tag `dr4-prereg-2026-10-21`, published after the
-  release). The analysis is in progress.
+  release). **Result: inconclusive.** DR4 publishes planet-mass orbits far more selectively
+  than modelled (1 detection among the disc controls against 15.9 expected; 0 in the halo),
+  so its catalogue can't separate the hypotheses ([`docs/prereg/dr4-result.md`](docs/prereg/dr4-result.md)).
 - **By-products.** Halo stars have more close binaries than disc stars at the same distance
   (Gaia orbits, [`docs/nss.md`](docs/nss.md)); TIC 388919995 is an eclipsing companion at
   the hydrogen-burning limit around a halo star.
