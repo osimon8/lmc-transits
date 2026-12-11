@@ -155,7 +155,7 @@ def dr4_companions(dr4_ids, log=print):
     from .known import _gaia_by_ids
     parts = []
     for orb, mass in (("nss_two_body_orbit", "nss_masses"), ("nss_two_body_orbit_supp", "nss_masses_supp")):
-        q_orb = (f"SELECT source_id, solution_id, nss_solution_type, period, period_error, eccentricity, significance "
+        q_orb = (f"SELECT source_id, solution_id, solution_type, period, period_error, eccentricity, significance "
                  f"FROM gaiadr4.{orb} WHERE source_id IN ({{ids}})")
         q_mass = (f"SELECT source_id, solution_id, combination_method, m1, m2, m2_lower, m2_upper, "
                   f"exoplanet_candidate_hrd_proba FROM gaiadr4.{mass} WHERE source_id IN ({{ids}})")
@@ -192,7 +192,13 @@ def analyse(log=print):
     from scipy import stats
     t = frozen_targets()
     log(f"frozen samples: {len(t):,} stars (hash verified)")
-    m = map_to_dr4(t["source_id"].values, log=log)
+    cache = config.DATA_DIR / "halo" / "dr4" / "dr3_to_dr4.parquet"
+    if cache.exists():
+        m = pd.read_parquet(cache)
+    else:
+        m = map_to_dr4(t["source_id"].values, log=log)
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        m.to_parquet(cache)
     t = t.merge(m, left_on="source_id", right_on="dr3_source_id", how="left")
     log(f"mapped to DR4: {t['dr4_source_id'].notna().sum():,} of {len(t):,}")
     ids = t["dr4_source_id"].dropna().astype("int64").values
