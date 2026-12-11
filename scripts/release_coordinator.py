@@ -34,7 +34,7 @@ import httpx
 
 REPO = Path(__file__).resolve().parents[1]
 BASE = Path(os.environ.get("LMC_COORD_HOME", Path.home() / ".local/share/lmc-transits/coordinator"))
-DATA = Path(os.environ.get("LMC_TRANSITS_DATA", "/home/owen/fast/astro-scratch/lmc-transits"))
+DATA = Path(os.environ.get("LMC_TRANSITS_DATA", Path.home() / "fast" / "astro-scratch" / "lmc-transits"))
 SERVICE = "lmc-coordinator"
 LIVE = "http://127.0.0.1:8770"
 STAGE_PORT = 8771

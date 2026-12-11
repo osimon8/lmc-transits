@@ -6,7 +6,7 @@ update code, troubleshoot) see [operations.md](operations.md). For the dashboard
 [dashboard.md](dashboard.md).
 
 ```
-              ┌──────────────── orion (100.115.244.62) ───────────────┐
+              ┌──────────────── orion (coordinator host) ───────────────┐
  browser ───▶ │ coordinator :8770                                      │
  (tailnet)    │   ├─ dashboard (/)            read-only, no token      │
               │   ├─ admin + worker API       bearer token             │
@@ -121,7 +121,7 @@ per star.
 ## HTTP API
 
 Worker and admin endpoints need `Authorization: Bearer <token>`. Interactive docs:
-<http://100.115.244.62:8770/api/docs>.
+<http://<coordinator-host>:8770/api/docs>.
 
 | Method + path | Auth | Purpose |
 |---|---|---|

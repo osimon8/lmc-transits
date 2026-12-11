@@ -1,7 +1,8 @@
 [project]
 name = "lmc-transits"
 version = "0.1.0"
-description = "Search for transiting exoplanet candidates in the Large Magellanic Cloud"
+description = "Amateur search for planets around Galactic-halo stars with TESS, Gaia and ground-based surveys"
+license = { text = "MIT" }
 requires-python = ">=3.12"
 # Core = everything a worker needs. The coordinator adds [server]; GPU workers add [gpu].
 dependencies = ["numpy", "scipy", "astropy", "pandas", "pyarrow", "matplotlib", "numba",

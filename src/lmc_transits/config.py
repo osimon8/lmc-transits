@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 # Bulk data (downloads, simulated light curves) lives off-repo on the fast disk.
-DATA_DIR = Path(os.environ.get("LMC_TRANSITS_DATA", "/home/owen/fast/astro-scratch/lmc-transits"))
+DATA_DIR = Path(os.environ.get("LMC_TRANSITS_DATA", Path.home() / "fast" / "astro-scratch" / "lmc-transits"))
 
 BANDS = ("u", "g", "r", "i", "z", "y")
 

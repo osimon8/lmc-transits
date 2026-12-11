@@ -1,5 +1,5 @@
 # systemd *user* unit for a worker on another Linux machine (e.g. the laptop).
-#   curl -fsSL http://100.115.244.62:8770/bootstrap/worker.sh -o ~/.local/share/lmc-transits/worker.sh
+#   curl -fsSL http://<coordinator-host>:8770/bootstrap/worker.sh -o ~/.local/share/lmc-transits/worker.sh
 #   (put the token in ~/.config/lmc-transits/token), then install this unit like the others.
 [Unit]
 Description=lmc-transits worker (bootstrap from coordinator)

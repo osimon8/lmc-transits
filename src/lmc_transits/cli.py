@@ -585,8 +585,9 @@ def main(argv=None):
     x = es.add_parser("launch")
     x.add_argument("--count", type=int, default=1)
     x.add_argument("--instance-type", default="c7a.4xlarge")
-    x.add_argument("--coordinator-url", default="http://100.115.244.62:8770",
-                   help="coordinator URL as seen from the tailnet")
+    x.add_argument("--coordinator-url", default=os.environ.get("LMC_COORDINATOR_TAILNET"),
+                   required=not os.environ.get("LMC_COORDINATOR_TAILNET"),
+                   help="coordinator URL as seen from the tailnet (default: $LMC_COORDINATOR_TAILNET)")
     x.add_argument("--region", default="us-east-1")
     x.add_argument("--on-demand", action="store_true", help="on-demand instead of spot")
     x.add_argument("--gpu", action="store_true", help="NVIDIA AMI (use with g4dn/g5/g6 types)")

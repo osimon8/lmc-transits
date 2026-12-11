@@ -6,14 +6,14 @@ pipeline see [track-a.md](track-a.md).
 
 Commands assume the repo at `~/dev/lmc-transits` on orion and `lmc` meaning
 `~/dev/lmc-transits/.venv/bin/lmc`. Any machine with the token can run `lmc` against
-the coordinator with `--coordinator http://100.115.244.62:8770` (or `$LMC_COORDINATOR`).
+the coordinator with `--coordinator http://<coordinator-host>:8770` (or `$LMC_COORDINATOR`).
 
 ## Where everything lives
 
 | What | Where |
 |---|---|
 | Code | `~/dev/lmc-transits` (git) |
-| Bulk data (`$LMC_TRANSITS_DATA`) | `/home/owen/fast/astro-scratch/lmc-transits/` |
+| Bulk data (`$LMC_TRANSITS_DATA`) | `~/fast/astro-scratch/lmc-transits/` |
 | ↳ coordinator state | `cluster/coordinator.sqlite` (jobs, tasks, leases, workers, result rows, annotations, events) |
 | ↳ worker wheels served to other machines | `cluster/dist/<code version>/` |
 | ↳ halo target list and Gaia query caches | `halo/targets.parquet`, `halo/gaia_fast_rvs.parquet`, `halo/gaia_dr2_ids.parquet` |
@@ -67,7 +67,7 @@ lmc halo collect --job halo-search-v1     # all per-star rows -> one parquet fil
 lmc node drain|stop|resume|forget <id>    # manage a worker node (below)
 ```
 
-Dashboard: <http://100.115.244.62:8770> (tailnet) or <http://orion:8770> (LAN). Reading
+Dashboard: <http://<coordinator-host>:8770> (tailnet) or <http://orion:8770> (LAN). Reading
 is open to anyone who can reach the port; the buttons need the token (**Set admin
 token**, stored in that browser only). See [dashboard.md](dashboard.md).
 
@@ -76,7 +76,7 @@ token**, stored in that browser only). See [dashboard.md](dashboard.md).
 Any machine can be a worker. Requirements:
 
 - it is on the tailnet (Tailscale running and logged in to the same account), so
-  `curl http://100.115.244.62:8770/dist/info` works from it;
+  `curl http://<coordinator-host>:8770/dist/info` works from it;
 - it has the token;
 - it has some free disk for the download cache. TESS light curves are ~0.2–2 MB each,
   and the TESScut pixel cutouts that vetting downloads are 10–30 MB each; orion's cache
@@ -102,7 +102,7 @@ node runs exactly the coordinator's version.
 ```bash
 mkdir -p ~/.config/lmc-transits ~/.local/share/lmc-transits
 scp orion:~/.config/lmc-transits/token ~/.config/lmc-transits/token && chmod 600 ~/.config/lmc-transits/token
-curl -fsSL http://100.115.244.62:8770/bootstrap/worker.sh -o ~/.local/share/lmc-transits/worker.sh
+curl -fsSL http://<coordinator-host>:8770/bootstrap/worker.sh -o ~/.local/share/lmc-transits/worker.sh
 bash ~/.local/share/lmc-transits/worker.sh --slots 6        # first run in the foreground; Ctrl-C drains
 ```
 
@@ -111,7 +111,7 @@ updates):
 
 ```bash
 mkdir -p ~/.config/systemd/user
-curl -fsSL http://100.115.244.62:8770/bootstrap/lmc-worker-remote.service -o ~/.config/systemd/user/lmc-worker-remote.service
+curl -fsSL http://<coordinator-host>:8770/bootstrap/lmc-worker-remote.service -o ~/.config/systemd/user/lmc-worker-remote.service
 # optional: add worker options to ExecStart, e.g. ... worker.sh --slots 6
 systemctl --user daemon-reload && systemctl --user enable --now lmc-worker-remote
 journalctl --user -u lmc-worker-remote -f
@@ -132,7 +132,7 @@ In Terminal (Tailscale running and logged in):
 ```bash
 mkdir -p ~/.config/lmc-transits ~/.local/share/lmc-transits
 pbpaste > ~/.config/lmc-transits/token && chmod 600 ~/.config/lmc-transits/token   # after copying the token (see below)
-curl -fsSL http://100.115.244.62:8770/bootstrap/worker.sh -o ~/.local/share/lmc-transits/worker.sh
+curl -fsSL http://<coordinator-host>:8770/bootstrap/worker.sh -o ~/.local/share/lmc-transits/worker.sh
 caffeinate -i bash ~/.local/share/lmc-transits/worker.sh --slots 6    # first run in the foreground; Ctrl-C drains
 ```
 
@@ -145,7 +145,7 @@ To run it in the background at every login (a LaunchAgent; restarts after crashe
 code updates, stays stopped after **Drain/Stop** on the dashboard):
 
 ```bash
-curl -fsSL http://100.115.244.62:8770/bootstrap/com.lmc-transits.worker.plist -o ~/Library/LaunchAgents/com.lmc-transits.worker.plist
+curl -fsSL http://<coordinator-host>:8770/bootstrap/com.lmc-transits.worker.plist -o ~/Library/LaunchAgents/com.lmc-transits.worker.plist
 # optional: edit "--slots 6" in that file
 launchctl load -w ~/Library/LaunchAgents/com.lmc-transits.worker.plist
 tail -f /tmp/lmc-worker.log
@@ -161,7 +161,7 @@ Never put it in a file inside the repository.
 In PowerShell (Tailscale running):
 
 ```powershell
-iwr http://100.115.244.62:8770/bootstrap/worker.ps1 -OutFile $env:USERPROFILE\lmc-worker.ps1
+iwr http://<coordinator-host>:8770/bootstrap/worker.ps1 -OutFile $env:USERPROFILE\lmc-worker.ps1
 $env:LMC_TOKEN = "<paste the token from orion>"     # saved to %USERPROFILE%\.config\lmc-transits\token
 powershell -ExecutionPolicy Bypass -File $env:USERPROFILE\lmc-worker.ps1 --slots 10
 ```
@@ -402,7 +402,7 @@ until they have the new one.
 
 | Symptom | Likely cause / fix |
 |---|---|
-| Worker can't connect | `curl http://100.115.244.62:8770/dist/info` from that machine. Fails: Tailscale isn't up there, or the coordinator is down (`systemctl --user status lmc-coordinator`). HTTP 401: wrong token. |
+| Worker can't connect | `curl http://<coordinator-host>:8770/dist/info` from that machine. Fails: Tailscale isn't up there, or the coordinator is down (`systemctl --user status lmc-coordinator`). HTTP 401: wrong token. |
 | Tasks stuck "running" with no worker | The worker died; leases expire after 10 min and the reaper requeues them. Restarting the worker under the same id requeues them at once. |
 | Many failures with MAST/HTTP errors | MAST is slow or down. Tasks retry with backoff (inventory: 6 attempts, search: 4). When MAST is back: `lmc job <id> retry`. |
 | A job won't accept new tasks: "409 job exists with a different config" | Intended: use a new job id for a new config. |

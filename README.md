@@ -1,62 +1,81 @@
 # lmc-transits
 
-An amateur search for transiting exoplanets with an extragalactic connection.
+An independent, amateur search for planets around stars from outside, or from the oldest
+parts of, the Milky Way: halo stars, many of them born in dwarf galaxies the Galaxy later
+absorbed. Their low metallicity ([M/H] ≈ −1.3) tests how planet formation depends on
+heavy elements.
 
-- **Track A (active, public data):** Galactic-halo stars, many of them born in dwarf
-  galaxies the Milky Way absorbed, searched in TESS light curves. Targets come from
-  Gaia DR3.
-  - First full pass done: 20,961 stars searched, 323 candidates.
-  - 117 of those aren't explained by any catalogue or known artefact. They await
-    further vetting and are not planets yet.
-  - See `docs/track-a.md` and `docs/run-log.md`.
-- **Track B (waiting for Rubin data access):** the LMC and other targets in Rubin LSST
-  light curves, developed on simulations. See `docs/simulation.md` and `docs/detection.md`.
+Everything here uses public data (Gaia, TESS, ZTF, ATLAS) and runs on a small home
+cluster. Methods, results and mistakes are documented in [`docs/`](docs/README.md),
+including the negative results.
 
-Work runs on a small cluster: a coordinator on orion with a web dashboard (including 3D
-sky and galaxy views of the search), plus workers on any machine (laptop, Windows
-desktop, EC2), with GPU support. Everything can be interrupted and resumed.
-- `docs/operations.md`: how to run it, and how to add or remove machines.
-- `docs/cluster.md`: how it works.
-- `docs/dashboard.md`: the dashboard.
+## What it does
 
-Real Rubin data needs a Rubin Science Platform account (see
-`docs/rsp-application.md`). Until then the pipeline is developed against
-simulated Rubin-cadence LMC light curves with injected planets and false
-positives.
+- **Samples.** ~21,000 Gaia DR3 halo stars (accreted and in-situ, from kinematics and
+  chemistry), 40,000 thin- and thick-disc stars as matched controls, and an expanded set of
+  145,000 fainter halo stars selected by tangential velocity.
+- **Search.** A box least-squares transit search of every star's TESS light curves, with
+  red-noise-aware eclipsing-binary rejection and a transit-masked re-check
+  ([`docs/detection.md`](docs/detection.md)).
+- **Vetting.** Pixel-level tests and deblended photometry, ZTF and ATLAS ground photometry
+  of the target and its neighbours, Gaia binarity, TRICERATOPS statistical validation and
+  LEO-Vetter, plus a Kepler DR25-style reliability test: signals from inverted light
+  curves are vetted exactly like real ones ([`docs/vetting.md`](docs/vetting.md)).
+- **Calibration.** Every threshold is measured, not assumed: 643 TESS objects of interest
+  with known answers, tens of thousands of injected planets on our own stars, and a vetting
+  audit that cut the share of confirmed planets wrongly rejected from 33% to 20%
+  ([`docs/audit-2026-10-19.md`](docs/audit-2026-10-19.md)).
 
-**Documentation index: [docs/README.md](docs/README.md).**
+## Results so far
 
-## Quick start (orion)
+- **Halo vs disc, transits.** With identical vetting of both samples and confident signals
+  only, the halo/disc giant-planet rate ratio is 0.70 (68%: 0.27–1.61) if the one halo
+  candidate, TOI-6342.01, is a planet, and 0.29 (0.07–0.86) if not. Too few planets to
+  decide; what TESS can and cannot measure is in
+  [`docs/methodology-review.md`](docs/methodology-review.md) and
+  [`docs/yields.md`](docs/yields.md).
+- **Gaia DR4.** Predictions and an analysis plan for an astrometric giant-planet test were
+  written before the 2 December 2026 release
+  ([`docs/prereg/dr4-preregistration.md`](docs/prereg/dr4-preregistration.md); committed
+  locally on 21 October 2026 under the tag `dr4-prereg-2026-10-21`, published after the
+  release). The analysis is in progress.
+- **By-products.** Halo stars have more close binaries than disc stars at the same distance
+  (Gaia orbits, [`docs/nss.md`](docs/nss.md)); TIC 388919995 is an eclipsing companion at
+  the hydrogen-burning limit around a halo star.
+- **Rubin.** The pipeline was developed for LSST light curves on simulations: transiting
+  planets in the Large Magellanic Cloud turned out to be out of reach (0 of 1,000 injected
+  planets recovered); closer old systems such as ω Centauri are better targets
+  ([`docs/targets.md`](docs/targets.md)).
 
-```bash
-.venv/bin/lmc jobs                  # what's running, which workers are online
-.venv/bin/lmc halo run              # Track A end to end (re-runnable; skips finished work)
-.venv/bin/lmc halo known            # re-check results against catalogues
-```
+## Running it
 
-Dashboard: <http://100.115.244.62:8770>
+    python3 -m venv .venv
+    .venv/bin/pip install -e '.[dev,server]'      # add ',gpu' for the CUDA search backend
+    .venv/bin/pytest
+    .venv/bin/lmc -h
+
+Bulk data lives outside the repository in `$LMC_TRANSITS_DATA` (default
+`~/fast/astro-scratch/lmc-transits`). Work is submitted as resumable jobs to a coordinator
+(FastAPI + SQLite) with workers on any machine; see
+[`docs/operations.md`](docs/operations.md) and [`docs/cluster.md`](docs/cluster.md).
+
+    lmc coordinator serve                 # the coordinator and its dashboard (:8770)
+    lmc worker --coordinator http://<coordinator-host>:8770
+    lmc halo run                          # the halo search end to end (skips finished work)
+    lmc halo occurrence --fair            # the symmetric halo-vs-disc comparison
 
 ## Layout
 
-- `src/lmc_transits/schema.py`: shared table layouts every data source converts to
-- `src/lmc_transits/config.py`: paths and constants
-- `src/lmc_transits/cluster/`: coordinator (FastAPI + SQLite), worker, dashboard (incl. 3D views), EC2
-- `src/lmc_transits/halo/`: Track A (Gaia selection, TESS inventory and search, known-object check, sky/orbit data)
-- `src/lmc_transits/detect/`, `simulate/`: search engine (CPU + GPU) and Rubin simulator
-- `deploy/`: worker bootstrap scripts (Linux, Windows) and systemd units
-- `docs/`: all documentation (index in `docs/README.md`)
-- `tests/`: `pytest`; includes end-to-end cluster tests that kill workers and restart the coordinator
+- `src/lmc_transits/halo/`: the halo search (Gaia samples, TESS search, vetting, occurrence,
+  yields, Gaia orbits, DR4)
+- `src/lmc_transits/detect/`, `simulate/`: search engine (CPU and GPU) and Rubin simulator
+- `src/lmc_transits/cluster/`: coordinator, worker, dashboard
+- `deploy/`: worker bootstrap scripts and systemd units
+- `docs/`: documentation, starting at [`docs/README.md`](docs/README.md); the lab notebook is
+  [`docs/run-log.md`](docs/run-log.md), sources are in [`docs/references.md`](docs/references.md)
+- `tests/`: `pytest`, including end-to-end cluster tests and a vetting regression suite
 
-Bulk data lives outside the repo in `$LMC_TRANSITS_DATA`
-(default `/home/owen/fast/astro-scratch/lmc-transits`); its layout is in
-`docs/operations.md`.
+## Licence
 
-## Setup
-
-System Python lacks `ensurepip`, so the venv is created without pip and
-packages are installed with the system pip:
-
-    python3 -m venv --without-pip .venv
-    pip3 --python .venv/bin/python install -e '.[dev,server,gpu]'
-    .venv/bin/pytest
-    .venv/bin/lmc -h
+MIT, see [`LICENSE`](LICENSE). External tools used as separate programs (LEO-Vetter,
+GPL-3.0; TRICERATOPS) keep their own licences.

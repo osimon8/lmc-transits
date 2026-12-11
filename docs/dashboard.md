@@ -1,6 +1,6 @@
 # Dashboard
 
-<http://100.115.244.62:8770> (tailnet) or <http://orion:8770> (LAN), served by the
+<http://<coordinator-host>:8770> (tailnet) or <http://orion:8770> (LAN), served by the
 coordinator. Viewing needs nothing; the buttons (pause, retry, drain…) need the admin
 token: click **Set admin token** and paste `~/.config/lmc-transits/token`. It is kept in
 that browser's local storage only.

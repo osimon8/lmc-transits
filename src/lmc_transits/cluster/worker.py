@@ -2,7 +2,7 @@
 
 Run on any machine that can reach the coordinator (orion over Tailscale):
 
-    lmc worker --coordinator http://100.115.244.62:8770
+    lmc worker --coordinator http://<coordinator-host>:8770
 
 Resilience:
 - Results are written to a local *outbox* before upload and deleted only after the

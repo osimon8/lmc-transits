@@ -1,6 +1,6 @@
 # Install (or update) and run an lmc-transits worker on Windows. Served by the coordinator:
 #
-#   iwr http://100.115.244.62:8770/bootstrap/worker.ps1 -OutFile worker.ps1
+#   iwr http://<coordinator-host>:8770/bootstrap/worker.ps1 -OutFile worker.ps1
 #   $env:LMC_TOKEN = "<token>"; powershell -ExecutionPolicy Bypass -File .\worker.ps1 --slots 8
 #
 # Needs Tailscale running on this PC. GPU use needs an NVIDIA driver (nvidia-smi on PATH).

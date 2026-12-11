@@ -114,3 +114,119 @@ def run(log=print, out=None):
                  f"{r['median parallax (mas)']:.2f} | {r['median [M/H]']:.2f} |")
     path.write_text("\n".join(L) + "\n")
     return tab, t
+
+
+# ---------------------------------------------------------------- the pre-registered analysis
+# docs/prereg/dr4-preregistration.md (tag dr4-prereg-2026-10-21). Run after DR4 (2026-12-02).
+PREREG_IDS = "docs/prereg/dr4_targets_2026-10-21.csv.gz"
+PREREG_SHA256 = "0cb8ea5c303e19674f82b06ba1610992947d05ce19d0340fae84b8fd33bdfeba"
+MJ_MIN, MJ_MAX = 0.3, 13.0
+P_MIN, P_MAX = 30.0, BASELINE_D
+EXPECTED = {"halo": 16.1, "halo_expanded": 4.9, "disc": 8.1 + 7.8}           # disc-like, from the table in the plan
+EXPECTED_Z = {"halo": 0.11, "halo_expanded": 0.02, "disc": 1.3 + 2.4}
+
+
+def frozen_targets():
+    """The pre-registered samples, checked against the committed hash."""
+    import hashlib
+    from pathlib import Path
+    p = Path(__file__).resolve().parents[3] / PREREG_IDS
+    t = pd.read_csv(p, dtype={"source_id": "int64"})
+    h = hashlib.sha256(",".join(map(str, sorted(t["source_id"]))).encode()).hexdigest()
+    if h != PREREG_SHA256:
+        raise ValueError(f"frozen target list does not match the pre-registered hash ({h})")
+    return t
+
+
+def map_to_dr4(dr3_ids, log=print):
+    """DR3 -> DR4 source ids (gaiadr4.dr3_neighbourhood, probable matches; the closest when
+    several). Not specified in the plan: recorded under Deviations."""
+    from .known import _gaia_by_ids
+    q = ("SELECT dr3_source_id, source_id, angular_distance, magnitude_difference, probable_match "
+         "FROM gaiadr4.dr3_neighbourhood WHERE dr3_source_id IN ({ids})")
+    m = _gaia_by_ids(q, dr3_ids, log, chunk=500)
+    m = m[m["probable_match"].astype(str).str.lower().isin(["true", "1"])]
+    m = m.sort_values("angular_distance").drop_duplicates("dr3_source_id")
+    return m[["dr3_source_id", "source_id"]].astype("int64").rename(columns={"source_id": "dr4_source_id"})
+
+
+def dr4_companions(dr4_ids, log=print):
+    """Orbits (main + supplementary) joined with masses, and Gaia's exoplanet candidates."""
+    from .known import _gaia_by_ids
+    parts = []
+    for orb, mass in (("nss_two_body_orbit", "nss_masses"), ("nss_two_body_orbit_supp", "nss_masses_supp")):
+        q_orb = (f"SELECT source_id, solution_id, nss_solution_type, period, period_error, eccentricity, significance "
+                 f"FROM gaiadr4.{orb} WHERE source_id IN ({{ids}})")
+        q_mass = (f"SELECT source_id, solution_id, combination_method, m1, m2, m2_lower, m2_upper, "
+                  f"exoplanet_candidate_hrd_proba FROM gaiadr4.{mass} WHERE source_id IN ({{ids}})")
+        o = _gaia_by_ids(q_orb, dr4_ids, log, chunk=500)
+        ms = _gaia_by_ids(q_mass, dr4_ids, log, chunk=500)
+        if len(o):
+            o["table"] = orb
+            parts.append(o.merge(ms, on=["source_id", "solution_id"], how="left") if len(ms) else o)
+    orbits = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+    cands = _gaia_by_ids("SELECT source_id, gaia_candidate_id, gaia_confirmed_id, solution_type, origin, known_system "
+                         "FROM gaiadr4.gaia_exoplanet_candidates WHERE source_id IN ({ids})", dr4_ids, log, chunk=500)
+    return orbits, cands
+
+
+def detections(orbits, cands):
+    """Plan step 1: companion mass 0.3-13 M_J (upper bound < 13 M_J), period 30 d - 5.5 yr.
+    Gaia exoplanet candidates count when their orbit meets the same limits."""
+    if orbits.empty:
+        return orbits
+    o = orbits.copy()
+    for c in ("m2", "m2_upper", "period"):
+        o[c] = pd.to_numeric(o[c], errors="coerce")
+    o["m2_mj"], o["m2_upper_mj"] = o["m2"] * 1047.6, o["m2_upper"] * 1047.6
+    ok = (o["m2_mj"] >= MJ_MIN) & (o["m2_upper_mj"] < MJ_MAX) & (o["period"] >= P_MIN) & (o["period"] <= P_MAX)
+    o["detection"] = ok
+    o["gaia_candidate"] = o["source_id"].isin(set(cands["source_id"])) if len(cands) else False
+    return o
+
+
+def analyse(log=print):
+    """Run the pre-registered analysis; returns the result dict (also written to docs)."""
+    import json
+
+    from scipy import stats
+    t = frozen_targets()
+    log(f"frozen samples: {len(t):,} stars (hash verified)")
+    m = map_to_dr4(t["source_id"].values, log=log)
+    t = t.merge(m, left_on="source_id", right_on="dr3_source_id", how="left")
+    log(f"mapped to DR4: {t['dr4_source_id'].notna().sum():,} of {len(t):,}")
+    ids = t["dr4_source_id"].dropna().astype("int64").values
+    orbits, cands = dr4_companions(ids, log=log)
+    out_dir = config.DATA_DIR / "halo" / "dr4"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    orbits.to_parquet(out_dir / "orbits.parquet")
+    cands.to_parquet(out_dir / "exoplanet_candidates.parquet")
+    d = detections(orbits, cands)
+    det = d[d["detection"]].drop_duplicates("source_id") if len(d) else d
+    det = det.merge(t[["dr4_source_id", "population", "source_id"]].rename(columns={"source_id": "dr3_source_id"}),
+                    left_on="source_id", right_on="dr4_source_id", how="left")
+    groups = {"halo": ["accreted", "unclassified", "in_situ"], "halo_expanded": ["halo_vtan"], "disc": ["thick_disc", "thin_disc"]}
+    O = {k: int(det["population"].isin(v).sum()) for k, v in groups.items()}
+    n_orbits = {k: int(orbits.merge(t, left_on="source_id", right_on="dr4_source_id")["population"].isin(v).sum())
+                if len(orbits) else 0 for k, v in groups.items()}
+    rng = np.random.default_rng(0)
+
+    def ratio(a):
+        rh = rng.gamma(O[a] + 1, 1 / EXPECTED[a], 400000)
+        rd = rng.gamma(O["disc"] + 1, 1 / EXPECTED["disc"], 400000)
+        return np.percentile(rh / rd, [2.5, 16, 50, 84, 97.5])
+    res = {"observed": O, "expected_disc_like": EXPECTED, "expected_metallicity_scaled": EXPECTED_Z,
+           "orbits_in_sample": n_orbits, "mapped": int(t["dr4_source_id"].notna().sum()), "stars": len(t),
+           "R_halo": ratio("halo").tolist(), "R_halo_expanded": ratio("halo_expanded").tolist(),
+           "disc_O_over_E": O["disc"] / EXPECTED["disc"],
+           "p_halo_le_obs_if_disclike_scaled_by_disc": float(stats.poisson.cdf(O["halo"], EXPECTED["halo"] * O["disc"] / EXPECTED["disc"]))
+           if O["disc"] else None}
+    lo, hi = res["R_halo"][4], res["R_halo"][0]
+    res["decision"] = ("halo giants suppressed as metallicity predicts (R 95% upper < 0.3)" if res["R_halo"][4] < 0.3 else
+                       "halo not suppressed like that (R 95% lower > 0.3)" if res["R_halo"][0] > 0.3 else "inconclusive")
+    res["calibration"] = ("ok" if res["disc_O_over_E"] >= 0.3 else
+                          "disc O/E < 0.3: DR4 thresholds stricter than modelled; R is the test, absolute rates not reported")
+    det.to_parquet(out_dir / "detections.parquet")
+    (out_dir / "result.json").write_text(json.dumps(res, indent=1, default=str))
+    log(json.dumps(res, indent=1, default=str))
+    return res, det

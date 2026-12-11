@@ -79,4 +79,13 @@ metallicity scaling, ~0.9.
 
 ## Deviations
 
-(none yet)
+1. **Timestamp.** The tag `dr4-prereg-2026-10-21` was created locally on 2026-10-21 and the
+   repository was first made public after the DR4 release (December 2026), so the git
+   history is not an independent proof that this plan preceded the data. Apart from this
+   Deviations section, the plan, the committed sample list and its hash are unchanged since
+   the tag (`git diff dr4-prereg-2026-10-21 -- docs/prereg/` shows only this section); the
+   analysis code added after the release is in `halo/dr4.py` below the line "the
+   pre-registered analysis".
+2. **DR3 -> DR4 identifiers** (not specified above). The frozen samples are DR3 source ids;
+   they are mapped to DR4 with `gaiadr4.dr3_neighbourhood`, keeping probable matches and
+   the closest one when several match (`halo/dr4.map_to_dr4`).
