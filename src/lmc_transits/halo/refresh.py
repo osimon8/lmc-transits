@@ -66,7 +66,13 @@ def _follow_up_searches(coord, st, log):
         if j["counts"].get("pending") or j["counts"].get("leased"):
             log(f"{job}: {j['counts'].get('done', 0)}/{j['total']} searched; waiting")
             continue
-        known_check(coord, job)
+        if known_check(coord, job) is None:
+            # nothing above threshold: there is nothing to vet
+            h["vetted"] = time.time()
+            h["candidates"] = 0
+            _save(st)
+            log(f"{job}: no candidates above threshold; nothing to vet")
+            continue
         submit_vet(coord, job, f"{job}-vet", h["inventory"])
         h["vetted"] = time.time()
         _save(st)
