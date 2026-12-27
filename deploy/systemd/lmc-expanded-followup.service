@@ -1,0 +1,11 @@
+# Known-object check + vetting of expanded-search-v5 once SIMBAD answers
+# (scripts/expanded_followup.py). Started by lmc-expanded-followup.timer.
+[Unit]
+Description=lmc-transits: vet the expanded halo search once SIMBAD is reachable
+After=lmc-coordinator.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=12h
+WorkingDirectory=%h/.local/share/lmc-transits/coordinator/current/tree
+ExecStart=%h/.local/share/lmc-transits/coordinator/current/venv/bin/python scripts/expanded_followup.py

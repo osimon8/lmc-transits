@@ -1,0 +1,13 @@
+# Every 6 hours until the expanded follow-up has run (it then does nothing; disable it).
+#   cp deploy/systemd/lmc-expanded-followup.* ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now lmc-expanded-followup.timer
+[Unit]
+Description=lmc-transits: retry the expanded-sample follow-up every 6 h
+
+[Timer]
+OnCalendar=00/6:15
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
