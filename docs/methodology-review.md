@@ -80,6 +80,11 @@ Disc keeps 4. Halo/disc giant ratio: **0.70 (68%: 0.27–1.61)** if TOI-6342.01 
 TRES spectra (2025 Dec) without a posted RV; predicted K ≈ 36 m/s for a planet vs km/s for an
 EB: RVs would settle it.
 
+**Update 2026-12-27: settled, an eclipsing binary.** The TRES classification files on
+ExoFOP give RV −336.7 km/s at phase 0.25 and −291.7 km/s at phase 0.79: K ≈ 23 km/s, a
+~0.2 M☉ companion, grazing ([`toi-6342.md`](toi-6342.md)). The ratio is therefore **0.29
+(68%: 0.07–0.86; 95% upper limit 1.6)**.
+
 ## 2. The search was built for the Sun
 
 About 40% of our hosts are turnoff stars and subgiants (median R ≈ 1.6–1.85 R☉). Two

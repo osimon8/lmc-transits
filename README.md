@@ -29,9 +29,12 @@ including the negative results.
 ## Results so far
 
 - **Halo vs disc, transits.** With identical vetting of both samples and confident signals
-  only, the halo/disc giant-planet rate ratio is 0.70 (68%: 0.27–1.61) if the one halo
-  candidate, TOI-6342.01, is a planet, and 0.29 (0.07–0.86) if not. Too few planets to
-  decide; what TESS can and cannot measure is in
+  only, the halo has 0 confident giant planets (4.05 expected for disc-like rates) and the
+  disc 4 (7.85 expected): a halo/disc rate ratio of 0.29 (68%: 0.07–0.86; 95% upper limit
+  1.6). Suggestive of fewer giants in the halo, not yet significant. The one halo candidate,
+  TOI-6342.01, turned out to be an eclipsing binary: archival TRES spectra show 45 km/s
+  velocity changes in phase with the eclipses, from a ~0.2 M☉ companion
+  ([`docs/toi-6342.md`](docs/toi-6342.md)). What TESS can and cannot measure is in
   [`docs/methodology-review.md`](docs/methodology-review.md) and
   [`docs/yields.md`](docs/yields.md).
 - **Gaia DR4.** Predictions and an analysis plan for an astrometric giant-planet test were
