@@ -49,8 +49,10 @@ including the negative results.
   the hydrogen-burning limit around a halo star.
 - **Rubin.** The pipeline was developed for LSST light curves on simulations: transiting
   planets in the Large Magellanic Cloud turned out to be out of reach (0 of 1,000 injected
-  planets recovered); closer old systems such as ω Centauri are better targets
-  ([`docs/targets.md`](docs/targets.md)).
+  planets recovered), and so is the Sagittarius dwarf (0 of 689). In ω Centauri the same
+  search recovers 15% of transiting hot Jupiters, enough for a strong test of giant planets
+  at [Fe/H] ≈ −1.7, though eclipsing binaries would outnumber planets among candidates
+  ([`docs/track-b-targets.md`](docs/track-b-targets.md)).
 
 ## Running it
 

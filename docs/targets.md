@@ -1,6 +1,6 @@
 # Targets beyond the LMC
 
-Compiled 2026-10-16. The hot-Jupiter S/N figures are rough estimates from
+Compiled 2026-10-16. **Superseded for ω Cen and Sagittarius by full simulations: [track-b-targets.md](track-b-targets.md)** (ω Cen recovers 15% of hot Jupiters; Sagittarius 0%). The hot-Jupiter S/N figures are rough estimates from
 the simulator's LSST error model, assuming:
 
 - the visit count each target gets in the 10-year Rubin baseline
