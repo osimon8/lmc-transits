@@ -149,9 +149,9 @@ def planet_catalog(refresh=False, log=print):
 
 def tess_eb_catalog(refresh=False, log=print):
     def build(log):
-        from astroquery.vizier import Vizier
+        from ..vizier import vizier
         log(f"  downloading VizieR {TESS_EB_CAT}…")
-        t = Vizier(row_limit=-1, columns=["TIC", "RAJ2000", "DEJ2000", "Per", "BJD0", "Morph"]).get_catalogs(TESS_EB_CAT)[0]
+        t = vizier(row_limit=-1, columns=["TIC", "RAJ2000", "DEJ2000", "Per", "BJD0", "Morph"]).get_catalogs(TESS_EB_CAT)[0]
         df = t.to_pandas()
         return pd.DataFrame({"tic": df["TIC"].astype("int64"), "ra": df["RAJ2000"], "dec": df["DEJ2000"],
                              "period": df["Per"], "epoch_bjd": df["BJD0"], "morph": df["Morph"]})
@@ -175,9 +175,9 @@ def ctoi_catalog(refresh=False, log=print):
 
 
 def _vizier_table(cat, columns, log):
-    from astroquery.vizier import Vizier
+    from ..vizier import vizier
     log(f"  downloading VizieR {cat}…")
-    return Vizier(row_limit=-1, columns=columns).get_catalogs(cat)[0].to_pandas()
+    return vizier(row_limit=-1, columns=columns).get_catalogs(cat)[0].to_pandas()
 
 
 def tess10k_catalog(refresh=False, log=print):
@@ -450,9 +450,9 @@ def vizier_neighbours(ra2000, dec2000, radius_arcsec, catalog=VSX_CAT, columns=N
     renamed to ours (``columns``: {ours: VizieR's})."""
     import astropy.units as u
     from astropy.coordinates import SkyCoord
-    from astroquery.vizier import Vizier
+    from ..vizier import vizier
     columns = columns or CONE_CATALOGS["vsx"][1]
-    v = Vizier(row_limit=-1, columns=list(columns.values()))
+    v = vizier(row_limit=-1, columns=list(columns.values()))
     out = []
     log(f"  {catalog} around {len(ra2000)} stars…")
     for i in range(0, len(ra2000), 500):

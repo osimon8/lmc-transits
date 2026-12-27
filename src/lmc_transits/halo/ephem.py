@@ -44,7 +44,7 @@ def our_signals(jobs=SEARCH_JOBS, log=print):
 
 
 def catalogue_signals(log=print):
-    from astroquery.vizier import Vizier
+    from ..vizier import vizier
 
     from .calibrate import toi_table
     from astropy import units as u
@@ -57,7 +57,7 @@ def catalogue_signals(log=print):
                         "duration": t["Duration (hours)"].astype(float) / 24, "depth": t["Depth (ppm)"].astype(float) * 1e-6,
                         "disposition": t["TFOPWG Disposition"].astype(str), "ra": sc.ra.deg, "dec": sc.dec.deg,
                         "g": np.nan, "snr": np.nan})
-    v = Vizier(columns=["TIC", "RAJ2000", "DEJ2000", "BJD0", "Per", "Wp-pf", "Dp-pf", "Tmag"], row_limit=-1)
+    v = vizier(columns=["TIC", "RAJ2000", "DEJ2000", "BJD0", "Per", "Wp-pf", "Dp-pf", "Tmag"], row_limit=-1)
     eb = v.get_catalogs("J/ApJS/258/16")[0].to_pandas().dropna(subset=["Per", "BJD0"])
     ebs = pd.DataFrame({"source": "Prsa+2022 EB", "name": "TIC " + eb["TIC"].astype("int64").astype(str) + " (EB)",
                         "tic": eb["TIC"].astype("int64"), "period": eb["Per"], "t0_btjd": eb["BJD0"],

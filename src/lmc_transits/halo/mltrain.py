@@ -61,8 +61,8 @@ def labelled(seed=13, log=print):
     take(toi[toi["disp"] == "FP"], SIZES["fp"], "fp", "TOI FP")
     take(toi[toi["disp"] == "FA"], SIZES["fa_toi"], "fa", "TOI FA")
 
-    from astroquery.vizier import Vizier
-    v = Vizier(columns=["TIC", "BJD0", "Per", "Wp-pf", "Dp-pf", "Tmag", "Morph"], row_limit=-1)
+    from ..vizier import vizier
+    v = vizier(columns=["TIC", "BJD0", "Per", "Wp-pf", "Dp-pf", "Tmag", "Morph"], row_limit=-1)
     eb = v.get_catalogs("J/ApJS/258/16")[0].to_pandas()
     eb = eb[(eb["Per"] > PMIN) & (eb["Per"] < PMAX) & (eb["Tmag"] < TMAG_MAX) & eb["BJD0"].notna()
             & eb["Wp-pf"].notna() & eb["Dp-pf"].notna()]
