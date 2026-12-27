@@ -44,6 +44,7 @@ class SimConfig:
     r_min: float = 19.0
     r_max: float = 24.5
     mw_fraction: float = 0.02
+    system: str = "lmc"  # stellar population: "lmc", "omega_cen" or "sgr" (stars.SYSTEMS)
     cadence: str = "opsim"  # "opsim" or "synthetic"
     opsim_name: str = cad.DEFAULT_OPSIM
     fill_factor: float = cad.FILL_FACTOR
@@ -219,7 +220,7 @@ def _draw_signal_params(stars, kind, rng, t_start, cfg):
     idx = stars.index[kind == "blend_eb"]
     if len(idx):
         # A fainter (or brighter) unresolved background/foreground EB inside the PSF.
-        bg = draw_population(len(idx) * 3, rng, r_min=19.0, r_max=26.0, mw_fraction=0.0)
+        bg = draw_population(len(idx) * 3, rng, r_min=19.0, r_max=26.0, mw_fraction=0.0, system=cfg.system)
         bg = bg[bg["phase"].isin(["ms", "sg"])].iloc[: len(idx)]
         bg.index = idx
         eb = signals.draw_ebs(bg, rng, t_start, grazing=False)
@@ -260,7 +261,7 @@ def _draw_signal_params(stars, kind, rng, t_start, cfg):
 def _load_cadence(cfg: SimConfig, rng):
     ra0, dec0 = cfg.field_center
     if cfg.cadence == "opsim":
-        allv = cad.load_opsim_visits(cfg.opsim_name)
+        allv = cad.load_opsim_visits(cfg.opsim_name, dec_range=cad.dec_range_for(dec0, cfg.field_radius))
         v = cad.visits_near(allv, ra0, dec0, cfg.field_radius + cad.FOV_RADIUS_DEG)
         v = cad.restrict_years(v, cfg.years) if len(v) else v
         source = allv.attrs.get("source", "opsim")
@@ -335,7 +336,7 @@ def simulate_dataset(
     t_start = float(v_mjd.min())
 
     # Stars
-    stars = draw_population(n_stars, rng_pop, cfg.r_min, cfg.r_max, cfg.mw_fraction)
+    stars = draw_population(n_stars, rng_pop, cfg.r_min, cfg.r_max, cfg.mw_fraction, cfg.system)
     ra, dec = _positions(n_stars, cfg.field_center, cfg.field_radius, rng_pop)
     has_blend = rng_pop.random(n_stars) < cfg.blend_probability
     lo, hi = cfg.blend_range

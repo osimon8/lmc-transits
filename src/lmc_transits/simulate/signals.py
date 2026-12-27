@@ -154,7 +154,7 @@ def draw_ebs(primaries: pd.DataFrame, rng, t_start: float, grazing: bool = False
     t0 = t_start + rng.uniform(0, 1, n) * period
 
     mags2 = apparent_mags(t2, l2, primaries["dist_mod"].to_numpy(), primaries["ebv"].to_numpy(),
-                          metal_poor=(primaries["population"] == "lmc").to_numpy())
+                          metal_poor=(primaries["population"] != "mw").to_numpy())
     out = pd.DataFrame(
         dict(period=period, t0=t0, rp_rs=k, a_rs=a_r1, b=b, inc=np.degrees(inc), ecc=ecc,
              omega=np.degrees(omega), mass2=m2, radius2=r2, teff2=t2, q=q,

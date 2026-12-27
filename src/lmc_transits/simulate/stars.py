@@ -172,6 +172,37 @@ def _draw_lmc(rng, n):
                 dist_mod=dm, ebv=ebv, population=np.full(n, "lmc", dtype=object))
 
 
+# Other target systems (Track B beyond the LMC; see docs/track-b-targets.md). Each is drawn
+# like the LMC but with its own distance, extinction and star-formation history.
+SYSTEMS = {
+    # omega Cen: 5.43 kpc (Baumgardt & Vasiliev 2021), E(B-V) = 0.12 (Harris 2010 ed.).
+    # One old population (11.5-13 Gyr) treated as metal-poor; spread in [Fe/H] ignored.
+    "omega_cen": dict(dm=13.67, dm_sd=0.02, ebv=0.12, ebv_sd=0.05, m_lo=0.4, m_hi=1.0,
+                      ages=[(1.0, 11.5, 13.0)]),
+    # Sagittarius dSph main body near M54: (m-M)0 = 17.13 (Sollima+2010), E(B-V) ~ 0.15
+    # patchy. 70% old (8-12 Gyr, [Fe/H] ~ -0.5 to -1.5) and 30% intermediate-age
+    # (2-6 Gyr, the metal-rich nuclear populations).
+    "sgr": dict(dm=17.13, dm_sd=0.08, ebv=0.15, ebv_sd=0.25, m_lo=0.5, m_hi=2.0,
+                ages=[(0.7, 8.0, 12.0), (0.3, 2.0, 6.0)]),
+}
+
+
+def _draw_system(rng, n, name):
+    p = SYSTEMS[name]
+    mass = _kroupa(rng, n, p["m_lo"], p["m_hi"])
+    u = rng.random(n)
+    age = np.empty(n)
+    edges = np.cumsum([w for w, _, _ in p["ages"]])
+    for k, (w, lo, hi) in enumerate(p["ages"]):
+        m = (u < edges[k]) & (u >= (edges[k - 1] if k else 0))
+        age[m] = rng.uniform(lo, hi, m.sum())
+    phase, lum, rad, teff, logg = evolve(mass, age, rng)
+    dm = p["dm"] + rng.normal(0, p["dm_sd"], n)
+    ebv = np.clip(rng.lognormal(np.log(p["ebv"]), p["ebv_sd"], n), 0.02, 0.6)
+    return dict(mass=mass, age=age, phase=phase, lum=lum, radius=rad, teff=teff, logg=logg,
+                dist_mod=dm, ebv=ebv, population=np.full(n, name, dtype=object))
+
+
 def _draw_mw(rng, n):
     mass = _kroupa(rng, n, 0.3, 1.0)
     age = rng.uniform(8, 12, n)
@@ -194,15 +225,18 @@ def draw_population(
     r_min: float = 19.0,
     r_max: float = 24.5,
     mw_fraction: float = 0.02,
+    system: str = "lmc",
 ) -> pd.DataFrame:
     """Draw n stars with apparent r in [r_min, r_max].
 
+    ``system``: "lmc" (default) or a key of SYSTEMS ("omega_cen", "sgr").
     Columns: mass, age, phase, lum, radius, teff, logg, dist_mod, ebv,
-    population ('lmc'|'mw'), mag_<band> (intrinsic, no blending).
+    population (the system name, or 'mw'), mag_<band> (intrinsic, no blending).
     """
+    main = _draw_lmc if system == "lmc" else (lambda rng, n: _draw_system(rng, n, system))
     n_mw = rng.binomial(n, mw_fraction) if mw_fraction > 0 else 0
     parts = []
-    for count, drawer, metal_poor in ((n - n_mw, _draw_lmc, True), (n_mw, _draw_mw, False)):
+    for count, drawer, metal_poor in ((n - n_mw, main, True), (n_mw, _draw_mw, False)):
         got, need = [], count
         while need > 0:
             batch = drawer(rng, max(4 * need, 1000))

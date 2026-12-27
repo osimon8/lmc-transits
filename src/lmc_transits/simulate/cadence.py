@@ -57,18 +57,30 @@ def download_opsim(name: str = DEFAULT_OPSIM, force: bool = False) -> Path:
     return path
 
 
-def _cache_path(name: str) -> Path:
-    return config.DATA_DIR / "opsim" / (Path(name).stem + "_lmc_visits.parquet")
+def _cache_path(name: str, dec_range=_CACHE_DEC_RANGE) -> Path:
+    if tuple(dec_range) == _CACHE_DEC_RANGE:
+        return config.DATA_DIR / "opsim" / (Path(name).stem + "_lmc_visits.parquet")
+    lo, hi = dec_range
+    return config.DATA_DIR / "opsim" / (Path(name).stem + f"_dec{lo:+.0f}_{hi:+.0f}_visits.parquet")
 
 
-def load_opsim_visits(name: str = DEFAULT_OPSIM, download: bool = True) -> pd.DataFrame:
-    """All baseline visits in the LMC declination strip, as a DataFrame.
+def dec_range_for(dec: float, radius: float) -> tuple:
+    """The cached declination strip that covers a field: the LMC strip if it fits, else
+    a strip rounded out to whole degrees."""
+    lo, hi = dec - radius - FOV_RADIUS_DEG - 0.5, dec + radius + FOV_RADIUS_DEG + 0.5
+    if _CACHE_DEC_RANGE[0] <= lo and hi <= _CACHE_DEC_RANGE[1]:
+        return _CACHE_DEC_RANGE
+    return (float(np.floor(lo)), float(np.ceil(hi)))
+
+
+def load_opsim_visits(name: str = DEFAULT_OPSIM, download: bool = True, dec_range=_CACHE_DEC_RANGE) -> pd.DataFrame:
+    """All baseline visits in a declination strip (default: the LMC's), as a DataFrame.
 
     Columns: visit_id, mjd (mid-exposure), band, ra, dec (pointing, deg),
     m5 (fiveSigmaDepth), seeing (seeingFwhmEff, arcsec), airmass, exptime (s).
     Cached as parquet next to the database.
     """
-    cache = _cache_path(name)
+    cache = _cache_path(name, dec_range)
     if cache.exists():
         df = pd.read_parquet(cache)
         df.attrs["source"] = f"opsim:{Path(name).name}"
@@ -87,7 +99,7 @@ def load_opsim_visits(name: str = DEFAULT_OPSIM, download: bool = True) -> pd.Da
             "fieldRA, fieldDec, fiveSigmaDepth, seeingFwhmEff, airmass "
             "FROM observations WHERE fieldDec BETWEEN ? AND ?"
         )
-        raw = pd.read_sql(q, con, params=_CACHE_DEC_RANGE)
+        raw = pd.read_sql(q, con, params=tuple(dec_range))
     finally:
         con.close()
     df = pd.DataFrame(
@@ -133,7 +145,7 @@ def restrict_years(visits: pd.DataFrame, years: float) -> pd.DataFrame:
 def visits_for_position(ra: float, dec: float, visits: pd.DataFrame | None = None, years: float = 10.0):
     """Visits covering one sky position (circular FOV, no fill factor)."""
     if visits is None:
-        visits = load_opsim_visits()
+        visits = load_opsim_visits(dec_range=dec_range_for(dec, 0.0))
     v = visits_near(visits, ra, dec, FOV_RADIUS_DEG)
     return restrict_years(v, years) if years is not None else v
 

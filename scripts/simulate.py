@@ -53,6 +53,7 @@ def main(argv=None):
     p.add_argument("--r-min", type=float, default=19.0)
     p.add_argument("--r-max", type=float, default=24.5)
     p.add_argument("--mw-fraction", type=float, default=0.02)
+    p.add_argument("--system", default="lmc", choices=["lmc", "omega_cen", "sgr"], help="stellar population")
     p.add_argument("--blend-probability", type=float, default=0.6, help="0 disables crowding")
     p.add_argument("--seeing-coupling", type=float, default=0.05)
     p.add_argument("--outlier-rate", type=float, default=0.003)
@@ -64,7 +65,7 @@ def main(argv=None):
 
     if a.cadence_summary:
         if a.cadence == "opsim":
-            v = cad.visits_for_position(a.ra, a.dec, cad.load_opsim_visits(a.opsim_name), years=a.years)
+            v = cad.visits_for_position(a.ra, a.dec, cad.load_opsim_visits(a.opsim_name, dec_range=cad.dec_range_for(a.dec, 0.0)), years=a.years)
         else:
             v = cad.synthetic_visits(a.ra, a.dec, years=a.years, seed=a.seed)
         counts = cad.per_band_counts(v)
@@ -82,7 +83,7 @@ def main(argv=None):
     res = simulate_dataset(
         n_stars=a.n_stars, seed=a.seed, field_center=(a.ra, a.dec), years=a.years, mix=a.mix, out_dir=out,
         verbose=True, field_radius=a.field_radius, cadence=a.cadence, opsim_name=a.opsim_name,
-        r_min=a.r_min, r_max=a.r_max, mw_fraction=a.mw_fraction, blend_probability=a.blend_probability,
+        r_min=a.r_min, r_max=a.r_max, mw_fraction=a.mw_fraction, system=a.system, blend_probability=a.blend_probability,
         seeing_coupling=a.seeing_coupling, outlier_rate=a.outlier_rate,
         planet_host_r_max=a.planet_host_r_max, chunk_size=a.chunk_size,
     )
