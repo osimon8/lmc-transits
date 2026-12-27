@@ -67,6 +67,24 @@ PS_URL = ("https://exoplanetarchive.ipac.caltech.edu/TAP/sync?query="
 CTOI_URL = "https://exofop.ipac.caltech.edu/tess/download_ctoi.php?sort=ctoi&output=csv"
 ARCHIVE_TAP = "https://exoplanetarchive.ipac.caltech.edu/TAP/sync?format=csv&query="
 SIMBAD_TAP = "https://simbad.cds.unistra.fr/simbad/sim-tap"
+# Mirrors, tried in turn when a query fails (CDS Strasbourg has been offline since a
+# cybersecurity incident in Nov 2026; the CfA mirror holds data up to 2026-10-14).
+SIMBAD_TAPS = [SIMBAD_TAP, "https://simbad.cfa.harvard.edu/simbad/sim-tap", "https://simbad.idia.ac.za/simbad/sim-tap"]
+
+
+def simbad_search(q, attempts=8, log=print):
+    """Run an ADQL query on SIMBAD, rotating through the mirrors with backoff."""
+    import pyvo
+    last = None
+    for a in range(attempts):
+        url = SIMBAD_TAPS[a % len(SIMBAD_TAPS)]
+        try:
+            return pyvo.dal.TAPService(url).search(q).to_table().to_pandas()
+        except Exception as e:
+            last = e
+            log(f"  SIMBAD {url.split('/')[2]} failed ({type(e).__name__}); retrying")
+            time.sleep(min(60, 5 * 2 ** (a // len(SIMBAD_TAPS))))
+    raise last
 TESS_EB_CAT = "J/ApJS/258/16/tess-ebs"
 VSX_CAT = "B/vsx/vsx"
 ASASSN_CAT = "II/366/catv2021"
@@ -365,9 +383,7 @@ def simbad_info(sids, refresh=False, log=print):
     """SIMBAD for our own stars (by Gaia DR3 identifier): the object type, and any planets
     or planet candidates SIMBAD lists as its children (from the literature)."""
     def fetch(ix):
-        import pyvo
         ids = np.asarray(sids, dtype=np.int64)[ix]
-        svc = pyvo.dal.TAPService(SIMBAD_TAP)
         log(f"  SIMBAD for {len(ids)} stars…")
         out = []
         for i in range(0, len(ids), 300):
@@ -378,21 +394,20 @@ def simbad_info(sids, refresh=False, log=print):
                      FROM ident AS i JOIN h_link AS h ON h.parent = i.oidref JOIN basic AS c ON c.oid = h.child
                      WHERE i.id IN ({names}) AND c.otype IN ('Pl', 'Pl?')"""
             for item, q in (("self", q1), ("child", q2)):
-                for attempt in range(3):
-                    try:
-                        df = svc.search(q).to_table().to_pandas()
-                        df["item"] = item
-                        out.append(df)
-                        break
-                    except Exception:
-                        if attempt == 2:
-                            raise
-                        time.sleep(5)
+                df = simbad_search(q, log=log)
+                df["item"] = item
+                out.append(df)
         df = pd.concat(out, ignore_index=True) if out else pd.DataFrame(columns=["gaia", "main_id", "otype", "item"])
         df = df.drop_duplicates(["gaia", "main_id", "item"])
         df["sid"] = df["gaia"].astype(str).str.extract(r"(\d+)")[0].map(int).astype("int64")
         return df.drop(columns=["gaia"])
-    return cached_neighbours("simbad", sids, np.zeros(len(sids)), np.zeros(len(sids)), 0, fetch, refresh, log)
+    # in chunks, so a failure part-way keeps what was already fetched
+    sids = np.asarray(sids, dtype=np.int64)
+    parts = [cached_neighbours("simbad", sids[i:i + 600], np.zeros(len(sids[i:i + 600])), np.zeros(len(sids[i:i + 600])),
+                               0, lambda ix, off=i: fetch(ix + off), refresh and i == 0, log)
+             for i in range(0, len(sids), 600)]
+    parts = [p for p in parts if len(p)]
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=["main_id", "otype", "item", "sid"])
 
 
 def gaia_eb_neighbours(stars, radius_arcsec, log=print):

@@ -95,12 +95,11 @@ def catalogue_check(src, log=print):
                                         "period": None if per is None or (isinstance(per, float) and not np.isfinite(per)) else float(per)})
     # SIMBAD by position.
     try:
-        import pyvo
-        svc = pyvo.dal.TAPService("https://simbad.cds.unistra.fr/simbad/sim-tap")
+        from .known import simbad_search
         for i in range(len(src)):
             q = (f"SELECT main_id, otype FROM basic WHERE CONTAINS(POINT('ICRS', ra, dec), "
                  f"CIRCLE('ICRS', {src['ra'].values[i]}, {src['dec'].values[i]}, {MATCH_ARCSEC / 3600})) = 1")
-            for row in svc.search(q).to_table():
+            for row in simbad_search(q).to_dict("records"):
                 found[i].append({"catalog": "SIMBAD", "name": str(row["main_id"]), "type": str(row["otype"]), "period": None})
     except Exception as e:
         log(f"  SIMBAD: {e}")
