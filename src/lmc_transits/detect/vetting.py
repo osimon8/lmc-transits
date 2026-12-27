@@ -30,6 +30,10 @@ class VetConfig:
     ellipsoidal_snr_max: float = 4.0
     duration_ratio_max: float = 2.0  # observed / max for a main-sequence host
     rp_max_rjup: float = 2.2
+    # Where the hosts are, for the stellar radius from the magnitude (None: the LMC's,
+    # stellar.ms_star_from_mag's defaults). omega Cen: 13.67 / 0.27; Sgr dSph: 17.13 / 0.34.
+    distance_modulus: float | None = None
+    a_r: float | None = None
     depth_max_nomag: float = 0.04
     alias_tol_freq: float = 0.004    # c/d, for the 1-day alias flag
     # Minimum *size* (fraction of the transit depth) for an EB test to fire, on top of its
@@ -238,7 +242,8 @@ def vet(lc, k, period, t0, duration, mag_r=np.nan, cfg: VetConfig | None = None,
     # Stellar plausibility.
     out["rho_star_implied"] = float(stellar.implied_density(period, duration))
     if rstar is None or mstar is None or not (np.isfinite(rstar) and np.isfinite(mstar)):
-        rstar, mstar = stellar.ms_star_from_mag(mag_r)
+        kw = {k: v for k, v in (("distance_modulus", cfg.distance_modulus), ("a_r", cfg.a_r)) if v is not None}
+        rstar, mstar = stellar.ms_star_from_mag(mag_r, **kw)
     rstar, mstar = float(rstar), float(mstar)
     out["mag_ref"], out["rstar_ms"], out["mstar_ms"] = float(mag_r), rstar, mstar
     dep = main["depth"] if np.isfinite(main["depth"]) else np.nan

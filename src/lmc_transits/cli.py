@@ -91,6 +91,14 @@ def cmd_sim_submit(args):
     payloads = [{"dataset": args.dataset, "lo": int(ids[i]), "hi": int(ids[min(i + args.batch, len(ids)) - 1])}
                 for i in range(0, len(ids), args.batch)]
     cfg = {"backend": args.backend}
+    # Vet with the dataset's own distance and extinction (stellar radii from magnitudes).
+    import json
+    from .simulate.stars import EXT_COEFF, SYSTEMS
+    meta = json.loads((config.DATA_DIR / args.dataset / "meta.json").read_text())
+    system = meta["config"].get("system", "lmc")
+    if system != "lmc":
+        p = SYSTEMS[system]
+        cfg["vet"] = {"distance_modulus": p["dm"], "a_r": round(EXT_COEFF["r"] * p["ebv"], 3)}
     print(_coord(args).submit(args.job or f"{args.dataset}-search", "sim_search", payloads,
                               description=f"Rubin-sim search of {args.dataset}", config=cfg, prefers_gpu=True))
 
