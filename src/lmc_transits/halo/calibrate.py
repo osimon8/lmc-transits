@@ -394,7 +394,10 @@ def write_doc(cal, rec, v, out=None):
 
 
 def _finite_json(x):
-    """NaN/inf -> None, recursively (JSON has no NaN; e.g. stars without proper motions)."""
+    """NaN/inf/pd.NA -> None, recursively (JSON has no NaN; e.g. stars without proper motions,
+    or nullable Gaia columns such as rv_nb_transits for stars without an RV)."""
+    if x is pd.NA or x is pd.NaT:
+        return None
     if isinstance(x, dict):
         return {k: _finite_json(v) for k, v in x.items()}
     if isinstance(x, (list, tuple)):

@@ -454,3 +454,14 @@ def test_density_scaled_search_settings():
     cfg = TessSearchConfig()
     assert scaled_window(cfg, 1.0) == cfg.window_days                 # solar-type: unchanged
     assert scaled_window(cfg, 3.0) > 1.5                              # subgiant: >= 3x its transits
+
+
+def test_finite_json_nullable_values():
+    import json
+    import numpy as np
+    import pandas as pd
+    from lmc_transits.halo.calibrate import _finite_json
+    row = pd.DataFrame({"n": pd.array([3, None], dtype="Int64"), "x": [1.0, np.nan]}).to_dict("records")
+    out = _finite_json({"gaia": row, "t": pd.NaT, "i": np.int64(7)})
+    assert out == {"gaia": [{"n": 3, "x": 1.0}, {"n": None, "x": None}], "t": None, "i": 7}
+    json.dumps(out)
